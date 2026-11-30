@@ -76,24 +76,30 @@ namespace Pathwinder
     /// both have parent directories). (3) Origin directory must not already be an origin or
     /// target directory for another rule. (4) Target directory must not already be an origin
     /// directory for another rule.
+    /// Exclusion rules have no target directory, so the target-related constraints do not apply to
+    /// them. As an additional constraint, an origin directory cannot be shared between exclusion
+    /// rules and non-exclusion rules, and no two exclusion rules can have the same origin
+    /// directory.
     /// @param [in] ruleName Name of the new rule. Must be unique among rules.
     /// @param [in] originDirectory Origin directory for the new rule. May be relative and
     /// contain references to be resolved.
     /// @param [in] targetDirectory Target directory for the new rule. May be relative and
-    /// contain references to be resolved.
+    /// contain references to be resolved. Ignored if the new rule is an exclusion rule.
     /// @param [in] filePatterns File patterns to narrow the scope of the new rule. This
     /// parameter is optional. Default behavior is to match all files in the origin and target
-    /// directories.
+    /// directories. Ignored if the new rule is an exclusion rule.
     /// @param [in] redirectMode Redirection mode enumerator for the new rule. Determines how
     /// redirections are presented to the application and which files are tried. Default
-    /// behavior is to use simple redirection mode.
+    /// behavior is to use simple redirection mode. Ignored if the new rule is an exclusion rule.
+    /// @param [in] exclude Whether or not the new rule is an exclusion rule. Defaults to `false`.
     /// @return Pointer to the new rule on success, error message on failure.
     Infra::ValueOrError<const FilesystemRule*, Infra::TemporaryString> AddRule(
         std::wstring&& ruleName,
         std::wstring_view originDirectory,
         std::wstring_view targetDirectory,
         std::vector<std::wstring>&& filePatterns = std::vector<std::wstring>(),
-        ERedirectMode redirectMode = ERedirectMode::Simple);
+        ERedirectMode redirectMode = ERedirectMode::Simple,
+        bool exclude = false);
 
     /// Attempts to create a new rule and insert it into the candidate filesystem director,
     /// reading settings from a configuration data section. The same constraints are imposed as

@@ -171,6 +171,23 @@ namespace Pathwinder
   static void WriteFilesystemRuleDetailsToLog(
       const FilesystemRule& ruleToLog, unsigned int indentNumSpaces)
   {
+    if (true == ruleToLog.IsExcludeRule())
+    {
+      Infra::Message::OutputFormatted(
+          Infra::Message::ESeverity::Info,
+          L"%*sRule type = Exclusion (matched paths are never redirected)",
+          static_cast<int>(indentNumSpaces),
+          L"");
+      Infra::Message::OutputFormatted(
+          Infra::Message::ESeverity::Info,
+          L"%*sOrigin directory = \"%.*s\"",
+          static_cast<int>(indentNumSpaces),
+          L"",
+          static_cast<int>(ruleToLog.GetOriginDirectoryFullPath().length()),
+          ruleToLog.GetOriginDirectoryFullPath().data());
+      return;
+    }
+
     const std::wstring_view redirectModeString = RedirectModeToString(ruleToLog.GetRedirectMode());
 
     Infra::Message::OutputFormatted(
@@ -363,20 +380,26 @@ namespace Pathwinder
           std::wstring_view originDirectory,
           std::wstring_view targetDirectory,
           std::vector<std::wstring>&& filePatterns,
-          ERedirectMode redirectMode)
+          ERedirectMode redirectMode,
+          bool exclude)
   {
     if (true == filesystemRuleNames.contains(ruleName))
       return Infra::Strings::Format(
           L"Error while creating filesystem rule \"%s\": Constraint violation: Rule with the same name already exists.",
           ruleName.c_str());
 
-    for (std::wstring_view filePattern : filePatterns)
+    // None of the target directory, file patterns, or redirection mode are relevant for exclusion
+    // rules, so none of them are validated or stored.
+    if (false == exclude)
     {
-      if (false == IsValidFilePatternString(filePattern))
-        return Infra::Strings::Format(
-            L"Error while creating filesystem rule \"%s\": File pattern: %s: Either empty or contains disallowed characters.",
-            ruleName.c_str(),
-            filePattern.data());
+      for (std::wstring_view filePattern : filePatterns)
+      {
+        if (false == IsValidFilePatternString(filePattern))
+          return Infra::Strings::Format(
+              L"Error while creating filesystem rule \"%s\": File pattern: %s: Either empty or contains disallowed characters.",
+              ruleName.c_str(),
+              filePattern.data());
+      }
     }
 
     // For each of the origin and target directories:
@@ -425,51 +448,85 @@ namespace Pathwinder
           L"Error while creating filesystem rule \"%s\": Constraint violation: Origin directory is already in use as a target directory by another rule.",
           ruleName.c_str());
 
-    Infra::ResolvedStringOrError maybeTargetDirectoryResolvedString =
-        Globals::ResolverWithConfiguredDefinitions().ResolveAllReferences(targetDirectory);
-    if (true == maybeTargetDirectoryResolvedString.HasError())
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Target directory: %s.",
-          ruleName.c_str(),
-          maybeTargetDirectoryResolvedString.Error().AsCString());
-    maybeTargetDirectoryResolvedString =
-        PathResolveRelativeToAbsolute(maybeTargetDirectoryResolvedString.Value());
-    if (true == maybeTargetDirectoryResolvedString.HasError())
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Target directory: %s.",
-          ruleName.c_str(),
-          maybeTargetDirectoryResolvedString.Error().AsCString());
+    // Exclusion rules and non-exclusion rules cannot share an origin directory, and no two
+    // exclusion rules can have the same origin directory. Without these constraints it would be
+    // ambiguous whether a path matching the origin directory should be redirected or passed
+    // through unmodified.
+    const auto existingOriginRulesNode =
+        filesystemRulesByOriginDirectory.Find(originDirectoryFullPath);
+    if (nullptr != existingOriginRulesNode)
+    {
+      const RelatedFilesystemRuleContainer& existingOriginRules =
+          existingOriginRulesNode->GetData();
+      const bool existingOriginIsExclusion =
+          ((existingOriginRules.CountOfRules() > 0) &&
+           (true == existingOriginRules.AnyRule().IsExcludeRule()));
 
-    if (false == IsValidDirectoryString(maybeTargetDirectoryResolvedString.Value()))
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Target directory: Either empty, relative, or contains disallowed characters.",
-          ruleName.c_str());
+      if (true == exclude)
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Constraint violation: Origin directory is already used by %s rule.",
+            ruleName.c_str(),
+            ((true == existingOriginIsExclusion) ? L"an exclusion" : L"a non-exclusion"));
+      else if (true == existingOriginIsExclusion)
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Constraint violation: Origin directory is already used by an exclusion rule.",
+            ruleName.c_str());
+    }
 
-    std::wstring_view targetDirectoryFullPath = Infra::Strings::RemoveTrailing(
-        std::wstring_view(maybeTargetDirectoryResolvedString.Value()), L'\\');
+    // Exclusion rules have no target directory. An empty string is used as a placeholder, but it is
+    // never added to the target directory index, since that would make every path appear to be
+    // inside a target directory.
+    std::wstring_view targetDirectoryFullPathOwnedView;
 
-    if (false == targetDirectoryFullPath.contains(L'\\'))
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Constraint violation: Target directory cannot be a filesystem root.",
-          ruleName.c_str());
-    if (true == targetDirectoryFullPath.empty())
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Target directory: Failed to resolve full path: %s",
-          ruleName.c_str(),
-          Infra::Strings::FromSystemErrorCode(GetLastError()).AsCString());
-    if (true == HasOriginDirectory(targetDirectoryFullPath))
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Constraint violation: Target directory is already in use as an origin directory by another rule.",
-          ruleName.c_str());
-    if (true == HasTargetDirectory(targetDirectoryFullPath))
-      return Infra::Strings::Format(
-          L"Error while creating filesystem rule \"%s\": Constraint violation: Target directory is already in use as a target directory by another rule.",
-          ruleName.c_str());
+    if (false == exclude)
+    {
+      Infra::ResolvedStringOrError maybeTargetDirectoryResolvedString =
+          Globals::ResolverWithConfiguredDefinitions().ResolveAllReferences(targetDirectory);
+      if (true == maybeTargetDirectoryResolvedString.HasError())
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Target directory: %s.",
+            ruleName.c_str(),
+            maybeTargetDirectoryResolvedString.Error().AsCString());
+      maybeTargetDirectoryResolvedString =
+          PathResolveRelativeToAbsolute(maybeTargetDirectoryResolvedString.Value());
+      if (true == maybeTargetDirectoryResolvedString.HasError())
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Target directory: %s.",
+            ruleName.c_str(),
+            maybeTargetDirectoryResolvedString.Error().AsCString());
+
+      if (false == IsValidDirectoryString(maybeTargetDirectoryResolvedString.Value()))
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Target directory: Either empty, relative, or contains disallowed characters.",
+            ruleName.c_str());
+
+      const std::wstring_view targetDirectoryFullPath = Infra::Strings::RemoveTrailing(
+          std::wstring_view(maybeTargetDirectoryResolvedString.Value()), L'\\');
+
+      if (false == targetDirectoryFullPath.contains(L'\\'))
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Constraint violation: Target directory cannot be a filesystem root.",
+            ruleName.c_str());
+      if (true == targetDirectoryFullPath.empty())
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Target directory: Failed to resolve full path: %s",
+            ruleName.c_str(),
+            Infra::Strings::FromSystemErrorCode(GetLastError()).AsCString());
+      if (true == HasOriginDirectory(targetDirectoryFullPath))
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Constraint violation: Target directory is already in use as an origin directory by another rule.",
+            ruleName.c_str());
+      if (true == HasTargetDirectory(targetDirectoryFullPath))
+        return Infra::Strings::Format(
+            L"Error while creating filesystem rule \"%s\": Constraint violation: Target directory is already in use as a target directory by another rule.",
+            ruleName.c_str());
+
+      targetDirectoryFullPathOwnedView =
+          *targetDirectories.emplace(targetDirectoryFullPath).first;
+    }
 
     const std::wstring_view originDirectoryFullPathOwnedView =
         *originDirectories.emplace(originDirectoryFullPath).first;
-    const std::wstring_view targetDirectoryFullPathOwnedView =
-        *targetDirectories.emplace(targetDirectoryFullPath).first;
 
     const auto nameEmplaceResult = filesystemRuleNames.emplace(std::move(ruleName));
     DebugAssert(
@@ -489,7 +546,8 @@ namespace Pathwinder
         originDirectoryFullPathOwnedView,
         targetDirectoryFullPathOwnedView,
         std::move(filePatterns),
-        redirectMode);
+        redirectMode,
+        exclude);
     if (nullptr == createResult.first)
     {
       DebugAssert(
@@ -523,6 +581,24 @@ namespace Pathwinder
       return Infra::Strings::Format(
           L"Error while creating filesystem rule \"%s\": Missing origin directory.",
           ruleName.c_str());
+
+    const bool exclude = configSection
+                             .Extract(Strings::kStrConfigurationSettingFilesystemRuleExclude)
+                             .value_or(Infra::Configuration::Name())
+                             .ValueOr(false);
+
+    if (true == exclude)
+    {
+      // Exclusion rules have no target directory, file patterns, or redirection mode. Any of these
+      // that happen to be present in the configuration section are ignored.
+      return AddRule(
+          std::move(ruleName),
+          (*maybeOriginDirectory)->GetString(),
+          std::wstring_view(),
+          std::vector<std::wstring>(),
+          ERedirectMode::Simple,
+          true);
+    }
 
     auto maybeTargetDirectory =
         configSection.Extract(Strings::kStrConfigurationSettingFilesystemRuleTargetDirectory);
@@ -640,7 +716,8 @@ namespace Pathwinder
 
       const Infra::TemporaryString originDirectoryParent =
           filesystemRule.GetOriginDirectoryParent();
-      if ((false == FilesystemOperations::IsDirectory(originDirectoryParent.AsCString())) &&
+      if ((false == filesystemRule.IsExcludeRule()) &&
+          (false == FilesystemOperations::IsDirectory(originDirectoryParent.AsCString())) &&
           (false == HasOriginDirectory(originDirectoryParent)))
       {
         // If a filesystem rule's origin directory is neither a real filesystem directory nor the
@@ -649,6 +726,8 @@ namespace Pathwinder
         // to create a rule that redirects all accesses to a temporary location. This will ensure
         // that requests to open files in the fake parent directory, or to enumerate the contents of
         // the fake parent directory, are handled correctly.
+        // Exclusion rules are skipped here because nothing about them is redirected, and creating a
+        // redirection rule for their parent directory would work against their purpose.
 
         return SAutoGeneratedRuleSpec{
             .ruleName = std::wstring(Infra::Strings::Format(
@@ -664,17 +743,22 @@ namespace Pathwinder
 
       // Both origin and target directories are added to a prefix index containing all directories.
       // This is done to implement the check for constraint (3). Directory uniqueness should already
-      // have been verified at filesystem rule creation time.
+      // have been verified at filesystem rule creation time. Exclusion rules have no target
+      // directory, so only their origin directory is indexed.
       allDirectories.Insert(filesystemRule.GetOriginDirectoryFullPath(), &filesystemRule);
-      allDirectories.Insert(filesystemRule.GetTargetDirectoryFullPath(), &filesystemRule);
+      if (false == filesystemRule.IsExcludeRule())
+        allDirectories.Insert(filesystemRule.GetTargetDirectoryFullPath(), &filesystemRule);
     }
 
     // This loop iterates over all rules one more time and checks all the target directories for
     // ancestors in the prefix index. Since the prefix index contains all origin and target
     // directories this check directly implements constraint (3). If an ancestor is located then
-    // the configuration violates this constraint and should be rejected.
+    // the configuration violates this constraint and should be rejected. Exclusion rules are
+    // skipped because they have no target directory.
     for (const auto& filesystemRuleRecord : filesystemRulesByName)
     {
+      if (true == filesystemRuleRecord.second->IsExcludeRule()) continue;
+
       auto targetDirectoryNode =
           allDirectories.Find(filesystemRuleRecord.second->GetTargetDirectoryFullPath());
       if (nullptr == targetDirectoryNode)

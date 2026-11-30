@@ -91,12 +91,16 @@ namespace Pathwinder
     /// Constructs a fully-functional filesystem rule. File patterns are optional, with default
     /// behavior matching all files. This is preferred over a single-element vector containing "*"
     /// because file pattern match checking can be skipped entirely.
+    /// Exclusion rules have no target directory (the supplied target directory, file patterns, and
+    /// redirection mode are all ignored) and cause anything they match to pass through to the
+    /// system without any redirection.
     FilesystemRule(
         std::wstring_view name,
         std::wstring_view originDirectoryFullPath,
         std::wstring_view targetDirectoryFullPath,
         std::vector<std::wstring>&& filePatterns = std::vector<std::wstring>(),
-        ERedirectMode redirectMode = ERedirectMode::Simple);
+        ERedirectMode redirectMode = ERedirectMode::Simple,
+        bool excludeRule = false);
 
     bool operator==(const FilesystemRule& other) const = default;
 
@@ -109,7 +113,8 @@ namespace Pathwinder
     /// Compares the specified directory with the target directory associated with this object.
     /// @param [in] candidateDirectory Directory to compare with the origin directory.
     /// @return Result of the comparison. See #EDirectoryCompareResult documentation for more
-    /// information.
+    /// information. Exclusion rules have no target directory, so the comparison always results in
+    /// #EDirectoryCompareResult::Unrelated.
     EDirectoryCompareResult DirectoryCompareWithTarget(std::wstring_view candidateDirectory) const;
 
     /// Determines if the specified filename matches any of the file patterns associated with
@@ -213,6 +218,15 @@ namespace Pathwinder
       return (false == filePatterns.empty());
     }
 
+    /// Determines whether or not this object represents an exclusion rule. Exclusion rules are
+    /// negative rules: anything they match is passed through to the system without any redirection,
+    /// which allows a directory to be carved out of a broader redirection rule.
+    /// @return `true` if so, `false` if not.
+    inline bool IsExcludeRule(void) const
+    {
+      return excludeRule;
+    }
+
     /// Computes and returns the result of redirecting from the specified candidate path to the
     /// target directory associated with this rule. Input candidate path is split into two
     /// parts: the directory part, which identifies the absolute directory in which the file is
@@ -229,6 +243,7 @@ namespace Pathwinder
     /// @param [in] extraSuffix Extra suffix to be added to the end of the output. This
     /// parameter is optional and defaults to the empty string.
     /// @return Redirected location as an absolute path, if redirection occurred successfully.
+    /// Exclusion rules never redirect, so this method always returns nothing for them.
     std::optional<Infra::TemporaryString> RedirectPathOriginToTarget(
         std::wstring_view candidatePathDirectoryPart,
         std::wstring_view candidatePathFilePart,
@@ -251,6 +266,7 @@ namespace Pathwinder
     /// @param [in] extraSuffix Extra suffix to be added to the end of the output. This
     /// parameter is optional and defaults to the empty string.
     /// @return Redirected location as an absolute path, if redirection occurred successfully.
+    /// Exclusion rules have no target directory, so this method always returns nothing for them.
     std::optional<Infra::TemporaryString> RedirectPathTargetToOrigin(
         std::wstring_view candidatePathDirectoryPart,
         std::wstring_view candidatePathFilePart,
@@ -287,6 +303,10 @@ namespace Pathwinder
     /// empty, it is assumed that there is no filter and therefore the rule applies to all files
     /// in the origin and target directories.
     std::vector<std::wstring> filePatterns;
+
+    /// Whether or not this rule is an exclusion rule. Exclusion rules have no target directory
+    /// (the target directory path is empty) and never redirect anything they match.
+    bool excludeRule;
   };
 
   /// Holds multiple filesystem rules together in a container such that they can be organized by

@@ -163,6 +163,22 @@ namespace Pathwinder
 
       const FilesystemRule* originalRedirectRule = IdentifyRuleThatPerformedRedirection(
           *directoryEnumerationRules, redirectedPathTrimmedForQuery);
+      if ((nullptr == originalRedirectRule) &&
+          (true == directoryEnumerationRules->AnyRule().IsExcludeRule()))
+      {
+        // Paths inside an exclusion rule's origin directory are never redirected, so the associated
+        // path and the real opened path should be the same. If they are not then the query can
+        // still be handled correctly by passing it through without any modification.
+
+        Infra::Message::OutputFormatted(
+            Infra::Message::ESeverity::Info,
+            L"Directory enumeration query for path \"%.*s\" matched exclusion rule \"%.*s\" and will therefore not be modified.",
+            static_cast<int>(associatedPath.length()),
+            associatedPath.data(),
+            static_cast<int>(directoryEnumerationRules->AnyRule().GetName().length()),
+            directoryEnumerationRules->AnyRule().GetName().data());
+        return DirectoryEnumerationInstruction::PassThroughUnmodifiedQuery();
+      }
       if (nullptr == originalRedirectRule)
       {
         Infra::Message::OutputFormatted(
@@ -487,6 +503,14 @@ namespace Pathwinder
         {
           if (true == childItem.second.HasData())
           {
+            // Exclusion rules have no target directory and are passed through unmodified, so
+            // there is no directory information to fill in from a target side. Such a directory
+            // is real on the origin side and therefore does not need to be inserted.
+            const RelatedFilesystemRuleContainer& childRules = childItem.second.GetData();
+            if ((0 == childRules.CountOfRules()) ||
+                (true == childRules.AnyRule().IsExcludeRule()))
+              continue;
+
             const FilesystemRule& childRule =
                 SelectRuleForDirectoryNameInsertionSource(childItem.second.GetData());
 
@@ -598,6 +622,23 @@ namespace Pathwinder
         // unrelated to all filesystem rules.
         return FileOperationInstruction::NoRedirectionOrInterception();
       }
+    }
+
+    if (true == selectedRuleContainer->AnyRule().IsExcludeRule())
+    {
+      // The path matched an exclusion rule. Exclusion rules carve a directory out of a broader
+      // redirection rule, so the operation is passed through to the system exactly as if no rule
+      // matched at all. No interception is needed either because the path is not a prefix of any
+      // rule that could later be used as a relative root for something that does need redirection.
+
+      Infra::Message::OutputFormatted(
+          Infra::Message::ESeverity::Info,
+          L"File operation redirection query for path \"%.*s\" matched exclusion rule \"%.*s\" and will therefore not be redirected.",
+          static_cast<int>(absoluteFilePath.length()),
+          absoluteFilePath.data(),
+          static_cast<int>(selectedRuleContainer->AnyRule().GetName().length()),
+          selectedRuleContainer->AnyRule().GetName().data());
+      return FileOperationInstruction::NoRedirectionOrInterception();
     }
 
     std::wstring_view unredirectedPathDirectoryPart;

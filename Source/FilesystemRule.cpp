@@ -215,15 +215,22 @@ namespace Pathwinder
       std::wstring_view originDirectoryFullPath,
       std::wstring_view targetDirectoryFullPath,
       std::vector<std::wstring>&& filePatterns,
-      ERedirectMode redirectMode)
+      ERedirectMode redirectMode,
+      bool excludeRule)
       : name(name),
         redirectMode(redirectMode),
         originDirectorySeparator(FinalSeparatorPosition(originDirectoryFullPath)),
         targetDirectorySeparator(FinalSeparatorPosition(targetDirectoryFullPath)),
         originDirectoryFullPath(originDirectoryFullPath),
         targetDirectoryFullPath(targetDirectoryFullPath),
-        filePatterns()
+        filePatterns(),
+        excludeRule(excludeRule)
   {
+    // Exclusion rules have neither a target directory nor file patterns. Anything they match is
+    // passed through to the system unmodified, so there is nothing to remember beyond the origin
+    // directory itself.
+    if (true == excludeRule) return;
+
     // The specific implementation used for comparing file names to file patterns requires that
     // all pattern strings be uppercase. Comparisons remain case-insensitive. This is just a
     // documented implementation detail of the comparison function itself.
@@ -250,6 +257,9 @@ namespace Pathwinder
   EDirectoryCompareResult FilesystemRule::DirectoryCompareWithTarget(
       std::wstring_view candidateDirectory) const
   {
+    // Exclusion rules have no target directory, so there is nothing to compare against.
+    if (true == excludeRule) return EDirectoryCompareResult::Unrelated;
+
     return DirectoryCompareInternal(candidateDirectory, targetDirectoryFullPath);
   }
 
@@ -264,6 +274,9 @@ namespace Pathwinder
       std::wstring_view namespacePrefix,
       std::wstring_view extraSuffix) const
   {
+    // Exclusion rules never redirect anything.
+    if (true == excludeRule) return std::nullopt;
+
     return RedirectPathInternal(
         candidatePathDirectoryPart,
         candidatePathFilePart,
@@ -280,6 +293,9 @@ namespace Pathwinder
       std::wstring_view namespacePrefix,
       std::wstring_view extraSuffix) const
   {
+    // Exclusion rules have no target directory, so nothing can be redirected back to the origin.
+    if (true == excludeRule) return std::nullopt;
+
     return RedirectPathInternal(
         candidatePathDirectoryPart,
         candidatePathFilePart,
