@@ -98,6 +98,13 @@
                 </Setter>
             </Style>
 
+            <!-- 复选框：方框与文字垂直居中对齐（默认模板把方框顶对齐，多行文字时明显偏上） -->
+            <Style TargetType="CheckBox">
+                <Setter Property="VerticalAlignment" Value="Center"/>
+                <Setter Property="VerticalContentAlignment" Value="Center"/>
+                <Setter Property="Cursor" Value="Hand"/>
+            </Style>
+
             <!-- 列表行：GridView 的行必须由 GridViewRowPresenter 渲染各列，
                  用 ContentPresenter 会把整行退化成对象的 ToString() -->
             <Style x:Key="ThemedListViewItem" TargetType="ListViewItem">
@@ -241,6 +248,15 @@
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+            </Style>
+
+            <!-- 输入框下方的红色校验提示（无错误时由代码折叠） -->
+            <Style x:Key="FieldErrorText" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource Danger}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="Margin" Value="0,3,0,0"/>
+                <Setter Property="Visibility" Value="Collapsed"/>
             </Style>
 
             <!-- 统一下拉框：与输入框同高、圆角、聚焦蓝边，展开项悬停/选中配色贴合本程序 -->

@@ -17,7 +17,7 @@ namespace PathwinderMgt.Views
 {
     public partial class MainWindow : Window
     {
-        internal enum RowState { Managed, Unmanaged, Missing, PermissionDenied, Excluded }
+        internal enum RowState { Managed, NeedUpdate, Unmanaged, Missing, PermissionDenied, Excluded }
 
         public class RowVM : System.ComponentModel.INotifyPropertyChanged
         {
@@ -27,10 +27,26 @@ namespace PathwinderMgt.Views
             public string Status { get; private set; }
             public string StatusBg { get; private set; }
             public string StatusFg { get; private set; }
+            /// <summary>状态徽章的说明文字（悬停提示），随状态切换。</summary>
+            public string StatusTip { get; private set; }
             public bool CanAdd { get; private set; }
             public bool CanRemove { get; private set; }
+            /// <summary>已受管（含需更新）：行内「更新」按钮可用。</summary>
+            public bool CanUpdate { get; private set; }
+            /// <summary>行内「启动」按钮可用：快捷方式可用且未被标记为不管理。</summary>
+            public bool CanLaunch { get; private set; }
             public string DisplayName => P.DisplayName;
             public string OriginalTarget => P.OriginalTarget;
+            /// <summary>卡片头像里的首字符（取显示名第 1 个字符并转大写）。</summary>
+            public string AvatarLetter
+            {
+                get
+                {
+                    string name = P.DisplayName;
+                    if (string.IsNullOrEmpty(name)) return "?";
+                    return name.Substring(0, 1).ToUpperInvariant();
+                }
+            }
             public string Architecture =>
                 P.Architecture == PeDetector.Arm64 ? "ARM64" : P.Architecture.ToUpperInvariant();
             public string ArchitectureFg =>
@@ -42,41 +58,59 @@ namespace PathwinderMgt.Views
                 P = p;
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DisplayName)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(OriginalTarget)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(AvatarLetter)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Architecture)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ArchitectureFg)));
             }
 
-            internal void SetState(RowState state)
+            internal void SetState(RowState state, string extraTip = null)
             {
                 State = state;
+                CanUpdate = false;
                 switch (state)
                 {
                     case RowState.Managed:
                         Status = Loc.T("L_Status_Managed"); StatusBg = ThemeManager.Color("StatusOkBg"); StatusFg = ThemeManager.Color("StatusOkFg");
-                        CanAdd = false; CanRemove = true;
+                        StatusTip = Loc.T("L_Status_ManagedTip");
+                        CanAdd = false; CanRemove = true; CanUpdate = true;
+                        break;
+                    case RowState.NeedUpdate:
+                        Status = Loc.T("L_Status_NeedUpdate"); StatusBg = ThemeManager.Color("StatusWarnBg"); StatusFg = ThemeManager.Color("StatusWarnFg");
+                        StatusTip = Loc.T("L_Status_UpdateTip");
+                        CanAdd = false; CanRemove = true; CanUpdate = true;
                         break;
                     case RowState.Unmanaged:
-                        Status = Loc.T("L_Status_NotManaged"); StatusBg = ThemeManager.Color("StatusWarnBg"); StatusFg = ThemeManager.Color("StatusWarnFg");
+                        Status = Loc.T("L_Status_NotManaged"); StatusBg = ThemeManager.Color("StatusIdleBg"); StatusFg = ThemeManager.Color("StatusIdleFg");
+                        StatusTip = Loc.T("L_Status_NotManagedTip");
                         CanAdd = true; CanRemove = false;
                         break;
                     case RowState.PermissionDenied:
                         Status = Loc.T("L_Status_NoPermission"); StatusBg = ThemeManager.Color("StatusErrorBg"); StatusFg = ThemeManager.Color("StatusErrorFg");
+                        StatusTip = Loc.T("L_Status_NoPermissionTip");
                         CanAdd = false; CanRemove = false;
                         break;
                     case RowState.Excluded:
                         Status = Loc.T("L_Status_Excluded"); StatusBg = ThemeManager.Color("StatusIdleBg"); StatusFg = ThemeManager.Color("StatusIdleFg");
+                        StatusTip = Loc.T("L_Status_ExcludedTip");
                         CanAdd = false; CanRemove = false;
                         break;
                     default:
                         Status = Loc.T("L_Status_Missing"); StatusBg = ThemeManager.Color("StatusErrorBg"); StatusFg = ThemeManager.Color("StatusErrorFg");
+                        StatusTip = Loc.T("L_Status_MissingTip");
                         CanAdd = false; CanRemove = false;
                         break;
                 }
+                // 文件缺失/不管理的行没有可启动的快捷方式，其余状态都允许从快捷方式启动
+                CanLaunch = state != RowState.Missing && state != RowState.Excluded;
+                if (!string.IsNullOrEmpty(extraTip)) StatusTip = StatusTip + "\n" + extraTip;
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Status)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StatusBg)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StatusFg)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StatusTip)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CanAdd)));
                 PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CanRemove)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CanUpdate)));
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CanLaunch)));
             }
         }
 
@@ -87,19 +121,26 @@ namespace PathwinderMgt.Views
         private DateTime? _cleanupTime;   // 上次清理时间与统计，供语言切换时重绘状态栏文案
         private int _cleanupRebuilt;
         private int _cleanupOrphans;
-        private bool? _nameSortAsc; // 显示名排序方向：null=未排序，true=升序，false=降序
-        private bool? _statusSortAsc; // 状态排序方向：null=未排序，true=升序，false=降序
-        private readonly TextBlock _statusHeaderBlock = new();
-        private readonly TextBlock _displayHeaderBlock = new();
+
+        // ---------------- 搜索 / 筛选 / 概览 / 撤销 ----------------
+        private System.ComponentModel.ICollectionView _view; // 列表视图：只做过滤，排序仍由行集合顺序决定
+        private string _searchText = "";
+        private int _filterMode;               // 0=全部，1=已管理（含需更新），2=未管理
+        private bool _filterApplied;           // 上一轮视图是否处于过滤状态（用于退出过滤时补一次 Refresh）
+        private readonly UndoBar _undoBar;
+        /// <summary>底部临时提示的恢复计时（提示显示 4 秒后回到「共 N 个程序」）。</summary>
+        private System.Windows.Threading.DispatcherTimer _noticeTimer;
+        private long _sandboxBytes = -1;       // -1=统计中，-2=统计失败，>=0=已统计字节数
+        private string _kernelVersion;         // 已安装内核版本（找不到为 null）
 
         public MainWindow()
         {
             InitializeComponent();
-            ColStatus.Header = _statusHeaderBlock;
-            ColDisplay.Header = _displayHeaderBlock;
-            UseWidestHeaderPlaceholder(); // 首次测宽按最宽符号，箭头才不会被裁
             UpdateTitle();
             LvPrograms.ItemsSource = Rows;
+            _view = System.Windows.Data.CollectionViewSource.GetDefaultView(Rows);
+            _view.Filter = FilterRow;
+            _undoBar = new UndoBar(UndoPanel, TxtUndo, BtnUndo, TxtUndoCountdown);
             Loaded += MainWindow_Loaded;
             ThemeManager.ThemeChanged += OnThemeChanged;
             Loc.LanguageChanged += OnLanguageChanged;
@@ -107,6 +148,7 @@ namespace PathwinderMgt.Views
             {
                 ThemeManager.ThemeChanged -= OnThemeChanged;
                 Loc.LanguageChanged -= OnLanguageChanged;
+                _undoBar.Hide();
             };
         }
 
@@ -116,7 +158,7 @@ namespace PathwinderMgt.Views
             if (_cfg != null) RefreshRows();
         }
 
-        /// <summary>语言切换后：重设代码里直接赋值的文案，并按新语言表头重测列宽。</summary>
+        /// <summary>语言切换后：重设代码里直接赋值的文案。</summary>
         private void OnLanguageChanged()
         {
             UpdateTitle();
@@ -124,9 +166,9 @@ namespace PathwinderMgt.Views
             UpdateCleanupText();
             if (_cfg == null) return;
             RefreshRows();                // 状态标签等绑定文案随语言重新生成
-            UseWidestHeaderPlaceholder(); // 再按最宽符号占位后测宽，箭头不会被裁
-            RecalculateAutoColumns();
-            UpdateHeaderArrows();
+            UpdateOverview();             // 概览文案由代码赋值
+            UpdateEmptyState();           // 空状态文案由代码赋值
+            UpdateFilterCounts();         // 筛选数量徽章
         }
 
         /// <summary>窗口标题：应用名 + 版本号（版本来自 csproj 的 &lt;Version&gt;，与「说明」窗口一致）。</summary>
@@ -175,12 +217,34 @@ namespace PathwinderMgt.Views
             if (!_warningsShown && notices.Count > 0)
             {
                 _warningsShown = true;
-                MessageBox.Show(string.Join(Environment.NewLine + Environment.NewLine, notices),
-                    Loc.T("L_Main_StartupTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                QuietMessageBox.Show(string.Join(Environment.NewLine + Environment.NewLine, notices),
+                    Loc.T("L_Main_StartupTitle"), MessageBoxButton.OK, MessageKind.Warning);
             }
 
             // 每日首次启动静默检查更新：有新版本才提示，无更新/失败都不打扰
             _ = CheckDailyUpdateAsync();
+
+            // 顶部概览（沙箱占用需后台统计），不阻塞列表
+            _ = RefreshOverviewAsync();
+
+            // 首次使用引导：只自动弹出一次，跳过也视为完成；「说明」窗口可重看
+            // 放到空闲时再弹，让主窗口先完成首屏渲染
+            if (!_cfg.Settings.FirstRunCompleted)
+            {
+                _cfg.Settings.FirstRunCompleted = true;
+                try { ConfigManager.Save(_cfg); } catch (Exception ex) { Log.Warn($"记录引导状态失败：{ex.Message}"); }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    new GuideWindow { Owner = this }.ShowDialog();
+                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+
+            // 后台静默扫描已受管程序的 .hookshot 授权标记（失败只记日志，不弹窗）
+            _ = Task.Run(() =>
+            {
+                try { _service.ScanManagedAuthMarkers(); }
+                catch (Exception ex) { Log.Warn($"启动授权标记扫描失败：{ex.Message}"); }
+            });
         }
 
         /// <summary>
@@ -200,14 +264,15 @@ namespace PathwinderMgt.Views
                 // 拿到有效结果（含 tag 无法解析的情况）即记为今天已检查，避免反复请求
                 settings.LastUpdateCheckDate = DateTime.Today;
                 ConfigManager.Save(_cfg);
+                UpdateOverview(); // 概览里的「上次检查更新」随之刷新
 
                 if (info.Version == null || info.Version <= UpdateChecker.CurrentVersion) return;
 
                 string notes = string.IsNullOrWhiteSpace(info.Notes) ? Loc.T("L_About_NoNotes") : info.Notes.Trim();
                 if (notes.Length > 800) notes = notes.Substring(0, 800) + "…";
-                var result = MessageBox.Show(this,
+                var result = QuietMessageBox.Show(this,
                     Loc.T("L_About_NewVersion", info.Tag, UpdateChecker.CurrentVersion, notes),
-                    Loc.T("L_About_CheckUpdate"), MessageBoxButton.YesNo, MessageBoxImage.Information);
+                    Loc.T("L_About_CheckUpdate"), MessageBoxButton.YesNo, MessageKind.Info);
                 if (result == MessageBoxResult.Yes)
                     Process.Start(new ProcessStartInfo(info.PageUrl) { UseShellExecute = true });
             }
@@ -221,7 +286,7 @@ namespace PathwinderMgt.Views
         private void UpdateCleanupText()
         {
             CleanupText.Text = _cleanupTime is DateTime t
-                ? Loc.T("L_Main_LastCleanupFull", t.ToString("yyyy-MM-dd HH:mm:ss"), _cleanupRebuilt, _cleanupOrphans)
+                ? Loc.T("L_Main_LastCleanupShort", t.ToString("MM-dd HH:mm"))
                 : Loc.T("L_Main_NeverCleanup");
         }
 
@@ -229,7 +294,7 @@ namespace PathwinderMgt.Views
         private void RefreshRows()
         {
             // 程序集合没变化时就地更新每行，不重建集合——
-            // 重建会让虚拟化列表跳回顶部，滚动位置丢失。
+            // 重建会让列表跳回顶部，滚动位置丢失。
             // 注意：详情窗口保存时会替换成新的 ProgramEntry 实例，所以这里用 Id 比对而不是引用比对。
             bool sameShape = Rows.Count == _cfg.Programs.Count &&
                              Rows.Select(r => r.P.Id).OrderBy(x => x, StringComparer.Ordinal)
@@ -241,12 +306,10 @@ namespace PathwinderMgt.Views
                     var p = _cfg.Programs.FirstOrDefault(x => x.Id == row.P.Id);
                     if (p == null) continue;
                     row.SetProgram(p); // 实例可能已被详情窗口替换，同时刷新主题相关颜色
-                    row.SetState(ComputeState(p));
+                    row.SetState(ComputeState(p), UpdateReasonsTip(p));
                 }
                 UpdateStatusText();
-                UseWidestHeaderPlaceholder();
-                LvPrograms.UpdateLayout(); // 空表/行数不变时也按最宽符号测一次列宽
-                UpdateHeaderArrows();      // 再显示实际的 ●/▲/▼
+                RefreshFilterView();       // 状态可能变化（已管理/需更新），筛选结果与空状态需重算
                 return;
             }
 
@@ -258,29 +321,10 @@ namespace PathwinderMgt.Views
                 Rows.Add(row);
             }
             UpdateStatusText();
-            // 测宽前先把表头换成最宽的符号 ▲，否则按较窄的 ● 测出来的列宽会裁掉箭头。
-            UseWidestHeaderPlaceholder();
-            RecalculateAutoColumns();
-            ApplyActiveSort(); // 列宽测完后再恢复 ●/▲/▼ 与行顺序
+            RefreshFilterView();
         }
 
-        /// <summary>
-        /// 强制 GridView 丢掉 Auto 列宽缓存并按当前内容重新测量。
-        /// 不能只把 Width 赋成 NaN——列宽本来就是 Auto(NaN) 时这次赋值不产生变化，
-        /// WPF 认为属性没变，不会重算，于是新增/删除行后列宽仍是上一次的旧值。
-        /// 先撑到极大宽度再回 Auto 可以可靠触发重测；
-        /// 也不能反过来用 0 撑——那会让内容在 0 宽下被测量出裁剪后的错误宽度。
-        /// </summary>
-        private void RecalculateAutoColumns()
-        {
-            var cols = new[] { ColOp, ColStatus, ColDisplay, ColArch, ColPath };
-            foreach (var col in cols) col.Width = 9999;
-            LvPrograms.UpdateLayout();
-            foreach (var col in cols) col.Width = double.NaN;
-            LvPrograms.UpdateLayout();
-        }
-
-        /// <summary>计算单行状态：不管理 → 文件缺失 → 已受管/未受管 → 无权限。</summary>
+        /// <summary>计算单行状态：不管理 → 文件缺失 → 已受管（或需更新）/未受管 → 无权限。</summary>
         private RowState ComputeState(ProgramEntry p)
         {
             // 标记为"不管理"的程序：状态固定展示，不再校验快捷方式/权限
@@ -290,7 +334,10 @@ namespace PathwinderMgt.Views
             bool managed = File.Exists(p.OriginalShortcut) &&
                            ShortcutManager.IsManaged(p.OriginalShortcut, AppPaths.RuntimeRoot, out var hash) &&
                            string.Equals(hash, p.Id, StringComparison.OrdinalIgnoreCase);
-            var state = managed ? RowState.Managed : RowState.Unmanaged;
+            // 已受管但工作区与当前配置不一致（ini 缺失/规则已改/硬链接失效）→ 需更新（黄）
+            var state = !managed ? RowState.Unmanaged
+                : WorkspaceNeedsUpdate(p) ? RowState.NeedUpdate
+                : RowState.Managed;
 
             // 目标 exe 目录不可写（如 Program Files）或快捷方式所在位置不可写（如公共桌面/只读）
             // → 无权限，禁止添加/移除指令
@@ -299,112 +346,292 @@ namespace PathwinderMgt.Views
             return state;
         }
 
-        /// <summary>底部统计文案。</summary>
+        /// <summary>
+        /// 工作区是否与当前配置不一致（用于「需更新」状态）：缺文件或 ini 内容与按当前规则生成的不一致。
+        /// 只读检查，不修复；修复仍走「更新」按钮（ApplyInstruction）。
+        /// </summary>
+        private static bool WorkspaceNeedsUpdate(ProgramEntry p) => WorkspaceUpdateReasons(p).Count > 0;
+
+        /// <summary>返回「需更新」的具体原因，便于在状态徽章悬浮提示与更新结果中说明。</summary>
+        private static List<string> WorkspaceUpdateReasons(ProgramEntry p)
+        {
+            var reasons = new List<string>();
+            try
+            {
+                string dir = AppPaths.WorkDir(p.Id);
+                if (!Directory.Exists(dir))
+                {
+                    reasons.Add(Loc.T("L_Status_ReasonNoWorkspace"));
+                    return reasons;
+                }
+
+                string iniPath = Path.Combine(dir, "Pathwinder.ini");
+                if (!File.Exists(iniPath) || new FileInfo(iniPath).Length == 0)
+                    reasons.Add(Loc.T("L_Status_ReasonIniMissing"));
+                else if (!SameIniText(File.ReadAllText(iniPath), IniWriter.Build(p.OverrideRules, p.RedirectMode)))
+                    reasons.Add(Loc.T("L_Status_ReasonIniStale"));
+
+                string hookPath = Path.Combine(dir, "Hookshot.ini");
+                if (!File.Exists(hookPath) || new FileInfo(hookPath).Length == 0)
+                    reasons.Add(Loc.T("L_Status_ReasonHookMissing"));
+                else if (!SameIniText(File.ReadAllText(hookPath), WorkspaceManager.BuildHookshotIni(p.HookshotLogEnabled)))
+                    reasons.Add(Loc.T("L_Status_ReasonHookStale"));
+
+                // 工作区二进制应是指向 payload 的硬链接：缺失或被换成别的版本都算需更新
+                int stale = 0;
+                foreach (string file in PayloadManager.WorkspaceBinaries())
+                {
+                    string link = Path.Combine(dir, file);
+                    string source = Path.Combine(AppPaths.PayloadDir, file);
+                    if (!File.Exists(link) || !File.Exists(source) || !HardLinkHelper.IsLinkedTo(link, source))
+                        stale++;
+                }
+                if (stale > 0) reasons.Add(Loc.T("L_Status_ReasonBinaryStale", stale));
+            }
+            catch (Exception ex)
+            {
+                // 任何读取异常都按"无法确认"处理，提示用户点更新重建
+                reasons.Add(ex.Message);
+            }
+            return reasons;
+        }
+
+        /// <summary>「需更新」徽章的附加提示：具体原因列表；不需要更新时返回 null。</summary>
+        private static string UpdateReasonsTip(ProgramEntry p)
+        {
+            var reasons = WorkspaceUpdateReasons(p);
+            return reasons.Count == 0 ? null : Loc.T("L_Status_UpdateReasons", string.Join("；", reasons));
+        }
+
+        /// <summary>ini 文本比对：忽略行尾空白与空行。</summary>
+        private static bool SameIniText(string actual, string expected)
+        {
+            static List<string> Normalize(string text) => (text ?? "")
+                .Split('\n')
+                .Select(l => l.TrimEnd('\r', ' ', '\t'))
+                .Where(l => l.Length > 0)
+                .ToList();
+            return Normalize(actual).SequenceEqual(Normalize(expected), StringComparer.Ordinal);
+        }
+
+        /// <summary>底部统计文案（含筛选后的实际显示数量；受管/不管理数量单独成列）。</summary>
         private void UpdateStatusText()
         {
-            int excludedCount = Rows.Count(r => r.State == RowState.Excluded);
-            int managedCount = Rows.Count(r => r.State == RowState.Managed);
-            StatusText.Text = Loc.T("L_Main_StatusSummary", _cfg.Programs.Count, managedCount) +
-                              (excludedCount > 0 ? Loc.T("L_Main_StatusExcluded", excludedCount) : "");
+            if (_cfg == null) return;
+            string text = Loc.T("L_Main_StatusTotal", _cfg.Programs.Count);
+            int visible = VisibleCount();
+            if (visible != Rows.Count) text += Loc.T("L_Main_FilteredSummary", visible);
+            StatusText.Text = text;
+            UpdateFilterCounts();
+            UpdateOverview();
         }
 
-        // ---------------- 排序 ----------------
-
-        /// <summary>点击表头切换排序：显示名、状态各支持升序/降序，二者互斥。</summary>
-        private void ColHeader_Click(object sender, RoutedEventArgs e)
+        /// <summary>底部临时提示：显示在独立文本块里，1 秒后自动隐藏，不影响「共 N 个程序」。</summary>
+        private void ShowNotice(string text)
         {
-            if (e.OriginalSource is not GridViewColumnHeader hdr) return;
-
-            if (ReferenceEquals(hdr.Column, ColDisplay))
+            TxtNotice.Text = text;
+            TxtNotice.Visibility = Visibility.Visible;
+            if (_noticeTimer == null)
             {
-                _statusSortAsc = null;
-                _nameSortAsc = _nameSortAsc != true;
+                _noticeTimer = new System.Windows.Threading.DispatcherTimer
+                {
+                    Interval = TimeSpan.FromSeconds(1)
+                };
+                _noticeTimer.Tick += (_, _) =>
+                {
+                    _noticeTimer.Stop();
+                    TxtNotice.Visibility = Visibility.Collapsed;
+                    TxtNotice.Text = string.Empty;
+                };
             }
-            else if (ReferenceEquals(hdr.Column, ColStatus))
+            _noticeTimer.Stop();
+            _noticeTimer.Start();
+        }
+
+        /// <summary>已受管（含需更新）的程序数量。</summary>
+        private int ManagedCount() =>
+            Rows.Count(r => r.State == RowState.Managed || r.State == RowState.NeedUpdate);
+
+        /// <summary>左栏三个筛选视图右侧的数量徽章。</summary>
+        private void UpdateFilterCounts()
+        {
+            if (TxtCountAll == null) return;
+            int managed = ManagedCount();
+            TxtCountAll.Text = Rows.Count.ToString();
+            TxtCountManaged.Text = managed.ToString();
+            TxtCountUnmanaged.Text = (Rows.Count - managed).ToString();
+        }
+
+        // ---------------- 搜索 / 筛选 / 空状态（U3）----------------
+
+        /// <summary>视图可见行数（考虑搜索与筛选）。</summary>
+        private int VisibleCount()
+        {
+            if (_view == null) return Rows.Count;
+            int count = 0;
+            foreach (object _ in _view) count++;
+            return count;
+        }
+
+        /// <summary>过滤谓词：先按管理状态筛选，再按搜索关键词匹配（两者叠加）。</summary>
+        private bool FilterRow(object item)
+        {
+            if (item is not RowVM row) return false;
+            bool managed = row.State == RowState.Managed || row.State == RowState.NeedUpdate;
+            if (_filterMode == 1 && !managed) return false;
+            if (_filterMode == 2 && managed) return false;
+            if (_searchText.Length == 0) return true;
+            return RowMatches(row, _searchText);
+        }
+
+        /// <summary>搜索匹配：显示名、原 exe 路径、规则目标路径。</summary>
+        private static bool RowMatches(RowVM row, string query)
+        {
+            if (!string.IsNullOrEmpty(row.DisplayName) &&
+                row.DisplayName.IndexOf(query, StringComparison.CurrentCultureIgnoreCase) >= 0) return true;
+            if (!string.IsNullOrEmpty(row.OriginalTarget) &&
+                row.OriginalTarget.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            var rules = row.P?.OverrideRules;
+            if (rules != null)
             {
-                _nameSortAsc = null;
-                _statusSortAsc = _statusSortAsc != true;
+                foreach (var r in rules)
+                {
+                    if (!string.IsNullOrEmpty(r.TargetDirectory) &&
+                        r.TargetDirectory.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                }
             }
-            else return;
-
-            ApplySortOrder();   // 只重排行顺序
-            UpdateHeaderArrows(); // 只换符号，字符宽度不变 → 列宽无需重测
+            return false;
         }
 
-        /// <summary>按当前生效的排序方式重排（默认不排序）。</summary>
-        private void ApplyActiveSort()
-        {
-            ApplySortOrder();
-            UpdateHeaderArrows();
-        }
-
-        /// <summary>只重排行顺序，不动表头文字。</summary>
-        private void ApplySortOrder()
-        {
-            if (_statusSortAsc != null) ApplyStatusSort();
-            else ApplyNameSort();
-        }
+        /// <summary>当前是否启用了搜索或筛选。</summary>
+        private bool FilterActive => _searchText.Length > 0 || _filterMode != 0;
 
         /// <summary>
-        /// 刷新两列表头文字。始终保留一个符号位（● / ▲ / ▼）——
-        /// 这样切换排序时表头宽度一致，Auto 列宽不会因文字变宽而重新分配。
-        /// 注意 ● 比 ▲/▼ 窄 5px，所以测量列宽时必须用最宽的符号（见 UseWidestHeaderPlaceholder）。
+        /// 重新应用过滤并刷新空状态。只影响视图，不动行集合顺序（排序不受影响）。
+        /// 未启用搜索/筛选时不调用 Refresh：Refresh 会发出 Reset 通知，让列表重建容器、
+        /// 滚动位置被冲回顶部，破坏原有的就地增量刷新体验。
         /// </summary>
-        private void UpdateHeaderArrows()
+        private void RefreshFilterView()
         {
-            _displayHeaderBlock.Text = Loc.T("L_Main_ColDisplay") + " " + (_nameSortAsc == null ? "●" : _nameSortAsc == true ? "▲" : "▼");
-            _statusHeaderBlock.Text = Loc.T("L_Main_ColStatus") + " " + (_statusSortAsc == null ? "●" : _statusSortAsc == true ? "▲" : "▼");
+            if (_view == null) return;
+            bool active = FilterActive;
+            if (active || _filterApplied) _view.Refresh();
+            _filterApplied = active;
+            UpdateEmptyState();
         }
+
+        /// <summary>空状态：没有登记程序，或搜索/筛选无匹配时显示。</summary>
+        private void UpdateEmptyState()
+        {
+            if (EmptyState == null) return;
+            bool visible = VisibleCount() == 0;
+            EmptyState.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (!visible) return;
+
+            bool hasPrograms = Rows.Count > 0;
+            TxtEmptyTitle.Text = Loc.T(hasPrograms ? "L_Main_EmptyTitle" : "L_Main_EmptyNoPrograms");
+            TxtEmptyHint.Text = Loc.T(hasPrograms ? "L_Main_EmptyHint" : "L_Main_EmptyNoProgramsHint");
+            bool filtered = _searchText.Length > 0 || _filterMode != 0;
+            BtnEmptyClear.Visibility = hasPrograms && filtered ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void TxtSearch_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            // 用 sender 取文本：InitializeComponent 期间字段可能尚未赋值
+            _searchText = (sender as TextBox)?.Text?.Trim() ?? "";
+            UpdateSearchHint();
+            RefreshFilterView();
+            UpdateStatusText();
+        }
+
+        private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => UpdateSearchHint();
+
+        private void TxtSearch_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => UpdateSearchHint();
+
+        /// <summary>占位提示只在搜索框为空且未聚焦时显示。</summary>
+        private void UpdateSearchHint()
+        {
+            if (TxtSearchHint == null || TxtSearch == null) return;
+            TxtSearchHint.Visibility =
+                (string.IsNullOrEmpty(TxtSearch.Text) && false == TxtSearch.IsKeyboardFocusWithin)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed;
+        }
+
+        /// <summary>左栏三个筛选视图（互斥）：0=全部程序，1=已受管，2=不管理。</summary>
+        private void FilterItem_Checked(object sender, RoutedEventArgs e)
+        {
+            _filterMode = ReferenceEquals(sender, FilterManaged) ? 1
+                        : ReferenceEquals(sender, FilterUnmanaged) ? 2
+                        : 0;
+            RefreshFilterView();
+            UpdateStatusText();
+        }
+
+        /// <summary>空状态里的「清空搜索与筛选」。</summary>
+        private void BtnEmptyClear_Click(object sender, RoutedEventArgs e)
+        {
+            TxtSearch.Text = "";
+            FilterAll.IsChecked = true; // 选中态变化会经 FilterItem_Checked 复位筛选
+            RefreshFilterView();
+            UpdateStatusText();
+        }
+
+        // ---------------- 顶部概览（U4）----------------
 
         /// <summary>
-        /// 测量列宽前把表头都设成最宽的符号 ▲。
-        /// WPF 的 Auto 列宽只在下一次布局时算一次并缓存，若按较窄的 ● 测量，
-        /// 之后切到 ▲/▼ 就会比列宽多出约 5px，箭头被裁掉一截。
+        /// 刷新顶部概览：受管数、沙箱总占用（后台统计，先显示"计算中…"）、内核版本、上次检查更新日期。
+        /// 统计在后台线程执行，不阻塞列表。
         /// </summary>
-        private void UseWidestHeaderPlaceholder()
+        private async Task RefreshOverviewAsync()
         {
-            _displayHeaderBlock.Text = Loc.T("L_Main_ColDisplay") + " ▲";
-            _statusHeaderBlock.Text = Loc.T("L_Main_ColStatus") + " ▲";
-        }
+            if (_cfg == null) return;
 
-        /// <summary>按显示名重排当前行集合。</summary>
-        private void ApplyNameSort()
-        {
-            if (_nameSortAsc == null || Rows.Count < 2) return;
-            var sorted = _nameSortAsc == true
-                ? Rows.OrderBy(r => r.DisplayName, StringComparer.CurrentCulture).ToList()
-                : Rows.OrderByDescending(r => r.DisplayName, StringComparer.CurrentCulture).ToList();
-            MoveRows(sorted);
-        }
+            // 内核版本：payload 内 version.json 优先，没有则回退 resources 中的包版本
+            var version = PayloadManager.ReadVersion() ?? PayloadManager.ReadResourceVersion();
+            // 状态栏空间有限：只显示内核主版本（完整 "Hookshot x / Pathwinder y" 可从「关于」查看）
+            _kernelVersion = version == null || string.IsNullOrWhiteSpace(version.Pathwinder)
+                ? null
+                : version.Pathwinder;
 
-        /// <summary>按状态重排：升序为 已受管→未受管→无权限→文件缺失→不管理，同状态按显示名。</summary>
-        private void ApplyStatusSort()
-        {
-            if (_statusSortAsc == null || Rows.Count < 2) return;
-            var sorted = _statusSortAsc == true
-                ? Rows.OrderBy(r => StatusRank(r.State)).ThenBy(r => r.DisplayName, StringComparer.CurrentCulture).ToList()
-                : Rows.OrderByDescending(r => StatusRank(r.State)).ThenBy(r => r.DisplayName, StringComparer.CurrentCulture).ToList();
-            MoveRows(sorted);
-        }
+            // 沙箱占用：聚合所有程序的普通规则目标目录（去重、去嵌套，避免父/子目录重复统计）
+            var dirs = DataVolume.NormalizeRoots(_cfg.Programs.SelectMany(DataVolume.TargetDirs));
 
-        private static int StatusRank(RowState state) => state switch
-        {
-            RowState.Managed => 0,
-            RowState.Unmanaged => 1,
-            RowState.PermissionDenied => 2,
-            RowState.Missing => 3,
-            RowState.Excluded => 4,
-            _ => 5
-        };
+            _sandboxBytes = dirs.Count == 0 ? 0 : -1;
+            UpdateOverview();
+            if (dirs.Count == 0) return;
 
-        /// <summary>把行集合移动成目标顺序（ObservableCollection 无法直接重排）。</summary>
-        private void MoveRows(IReadOnlyList<RowVM> sorted)
-        {
-            for (int i = 0; i < sorted.Count; i++)
+            try
             {
-                int idx = Rows.IndexOf(sorted[i]);
-                if (idx != i) Rows.Move(idx, i);
+                long bytes = await DataVolume.MeasureAsync(dirs, TimeSpan.FromSeconds(20));
+                _sandboxBytes = bytes;
             }
+            catch (Exception ex)
+            {
+                _sandboxBytes = -2;
+                Log.Warn($"统计沙箱占用失败：{ex.Message}");
+            }
+            UpdateOverview();
+        }
+
+        /// <summary>按当前数据重绘概览文字（语言/主题切换、刷新后都会走这里）。</summary>
+        private void UpdateOverview()
+        {
+            if (_cfg == null) return;
+            int managed = ManagedCount();
+            TxtOverviewManaged.Text = Loc.T("L_Main_ManagedShort", managed);
+            TxtOverviewUnmanaged.Text = Loc.T("L_Main_UnmanagedShort", Rows.Count - managed);
+            TxtOverviewVolume.Text = _sandboxBytes == -2
+                ? Loc.T("L_Main_OverviewVolume", Loc.T("L_Main_OverviewUnknown"))
+                : _sandboxBytes < 0
+                    ? Loc.T("L_Main_OverviewVolumeMeasuring")
+                    : Loc.T("L_Main_OverviewVolume", DataVolume.FormatSize(_sandboxBytes));
+            TxtOverviewKernel.Text = Loc.T("L_Main_OverviewKernel",
+                string.IsNullOrEmpty(_kernelVersion) ? Loc.T("L_Main_OverviewUnknown") : _kernelVersion);
+            TxtOverviewUpdate.Text = Loc.T("L_Main_OverviewUpdate",
+                _cfg.Settings.LastUpdateCheckDate is DateTime d
+                    ? d.ToString("yyyy-MM-dd")
+                    : Loc.T("L_Main_OverviewNever"));
         }
 
         // ---------------- 拖入（文档 5.1.1）----------------
@@ -412,15 +639,15 @@ namespace PathwinderMgt.Views
         private void Window_DragOver(object sender, DragEventArgs e)
             => e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
 
-        private void Window_Drop(object sender, DragEventArgs e)
+        private async void Window_Drop(object sender, DragEventArgs e)
         {
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
             var files = (string[])e.Data.GetData(DataFormats.FileDrop);
-            RegisterFiles(files);
+            await RegisterFilesAsync(files);
         }
 
         /// <summary>"添加程序"按钮：打开文件对话框批量选择 .lnk / .exe。</summary>
-        private void BtnAddFiles_Click(object sender, RoutedEventArgs e)
+        private async void BtnAddFiles_Click(object sender, RoutedEventArgs e)
         {
             var dlg = new Microsoft.Win32.OpenFileDialog
             {
@@ -430,46 +657,122 @@ namespace PathwinderMgt.Views
                 CheckFileExists = true
             };
             if (dlg.ShowDialog(this) == true)
-                RegisterFiles(dlg.FileNames);
+                await RegisterFilesAsync(dlg.FileNames);
         }
 
-        /// <summary>登记一批 .lnk/.exe（拖入与"添加程序"按钮共用）。</summary>
-        private void RegisterFiles(IEnumerable<string> files)
+        /// <summary>
+        /// 登记一批 .lnk/.exe（拖入与"添加程序"按钮共用）。
+        /// 单个文件保持原行为（不确认、不显示进度）；多个文件先确认一次，再串行处理并在状态栏显示进度。
+        /// </summary>
+        private async Task RegisterFilesAsync(IReadOnlyList<string> files)
         {
-            int added = 0;
-            var errors = new List<string>();
-
-            foreach (var f in files)
+            var candidates = new List<string>();
+            foreach (string f in files)
             {
-                bool isLnk = f.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
-                bool isExe = f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-                if (!isLnk && !isExe) continue;
-                try
+                if (f.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) ||
+                    f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    candidates.Add(f);
+            }
+            if (candidates.Count == 0) return;
+
+            // 多个文件：处理前统一确认一次（用户可在此取消），不做复杂中断
+            if (candidates.Count > 1 &&
+                QuietMessageBox.Show(Loc.T("L_Main_BatchImportConfirm", candidates.Count),
+                    Loc.T("L_Main_BatchImportTitle"), MessageBoxButton.YesNo, MessageKind.Question,
+                    MessageBoxResult.Yes) != MessageBoxResult.Yes)
+                return;
+
+            int added = 0;
+            int index = 0;
+            ProgramEntry lastAdded = null;
+            var errors = new List<string>();
+            bool batch = candidates.Count > 1;
+
+            Cursor = Cursors.Wait;
+            try
+            {
+                foreach (string f in candidates)
                 {
-                    var entry = isLnk ? _service.RegisterShortcut(f) : _service.RegisterExe(f);
-                    added++;
-                    if (entry.Architecture == PeDetector.Arm64)
-                        errors.Add(Loc.T("L_Main_Arm64Warn", entry.DisplayName));
+                    index++;
+                    if (batch)
+                    {
+                        StatusText.Text = Loc.T("L_Main_BatchImportProgress", index, candidates.Count, Path.GetFileName(f));
+                        // 让消息泵跑一轮，进度文字才看得见（登记本身含 Shell COM 调用，必须留在 UI 线程）
+                        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Background);
+                    }
+
+                    bool isLnk = f.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase);
+                    try
+                    {
+                        var entry = isLnk ? _service.RegisterShortcut(f) : _service.RegisterExe(f);
+                        added++;
+                        lastAdded = entry;
+                        if (entry.Architecture == PeDetector.Arm64)
+                            errors.Add(Loc.T("L_Main_Arm64Warn", entry.DisplayName));
+                    }
+                    catch (PwException ex) { errors.Add($"{Path.GetFileName(f)}：{ex.UserMessage}"); }
+                    catch (Exception ex) { errors.Add($"{Path.GetFileName(f)}：{ex.Message}"); }
                 }
-                catch (PwException ex) { errors.Add($"{Path.GetFileName(f)}：{ex.UserMessage}"); }
-                catch (Exception ex) { errors.Add($"{Path.GetFileName(f)}：{ex.Message}"); }
+            }
+            finally
+            {
+                Cursor = Cursors.Arrow;
             }
 
             if (added > 0)
             {
                 ConfigManager.Save(_cfg);
                 RefreshRows();
+                if (lastAdded != null) SelectImportedRow(lastAdded);
+                _ = RefreshOverviewAsync(); // 新增程序可能带来新的数据目录
             }
+
             if (errors.Count > 0)
-                MessageBox.Show(string.Join(Environment.NewLine, errors), Loc.T("L_Main_AddResultTitle"),
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            {
+                // 批量：先给出成功/失败条数汇总，再列出失败项
+                string detail = batch
+                    ? Loc.T("L_Main_BatchImportDone", added, errors.Count) +
+                      Environment.NewLine + Environment.NewLine +
+                      string.Join(Environment.NewLine, errors)
+                    : string.Join(Environment.NewLine, errors);
+                QuietMessageBox.Show(detail, Loc.T("L_Main_AddResultTitle"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+            }
+            else if (batch)
+            {
+                ShowNotice(Loc.T("L_Main_BatchImportDone", added, 0));            }
         }
 
         // ---------------- 单个添加 / 移除 ----------------
 
+        /// <summary>导入/拖入完成后选中新程序并滚到可视区（若当前筛选会挡住它，先切回「全部程序」）。</summary>
+        private void SelectImportedRow(ProgramEntry entry)
+        {
+            if (entry == null) return;
+            var row = Rows.FirstOrDefault(r => string.Equals(r.P?.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
+            // 当前筛选可能挡住了新程序（例如停在「已受管」），先切回全部程序再重新定位
+            if (row == null || FilterAll.IsChecked != true)
+            {
+                FilterAll.IsChecked = true;
+                row = Rows.FirstOrDefault(r => string.Equals(r.P?.Id, entry.Id, StringComparison.OrdinalIgnoreCase));
+            }
+            if (row == null) return;
+
+            LvPrograms.SelectedItem = row;
+            LvPrograms.ScrollIntoView(row);
+            LvPrograms.Focus();
+        }
+
+        /// <summary>行内按钮取行数据：悬浮操作条用 DataContext，兼容旧的 Tag 绑定。</summary>
+        private static RowVM RowFrom(object sender)
+        {
+            if (sender is FrameworkElement fe) return fe.Tag as RowVM ?? fe.DataContext as RowVM;
+            return null;
+        }
+
         private void BtnAddOne_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is not Button b || b.Tag is not RowVM row) return;
+            if (RowFrom(sender) is not RowVM row) return;
             if (ConfirmEmptyRules(new[] { row }) != true) return;
             if (RunOne(row.P, p => _service.ApplyInstruction(p)))
             {
@@ -480,11 +783,201 @@ namespace PathwinderMgt.Views
 
         private void BtnRemoveOne_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is not Button b || b.Tag is not RowVM row) return;
-            if (RunOne(row.P, p => _service.RemoveInstruction(p)))
+            if (RowFrom(sender) is not RowVM row) return;
+            var p = row.P;
+            if (RunOne(p, x => _service.RemoveInstruction(x)))
             {
                 ConfigManager.Save(_cfg);
                 RefreshRows();
+                // 撤回入口：5 秒内可撤销「移除指令」（按缓存配置重新生成工作区与快捷方式）
+                _undoBar.Show(Loc.T("L_Undo_Removed"), () =>
+                {
+                    _service.ApplyInstruction(p, allowEmptyRules: true);
+                    ConfigManager.Save(_cfg);
+                    RefreshRows();
+                });
+            }
+        }
+
+        /// <summary>行内「启动」：复用详情页的启动逻辑（运行中先确认）。</summary>
+        private void BtnLaunchOne_Click(object sender, RoutedEventArgs e)
+        {
+            if (RowFrom(sender) is not RowVM row) return;
+            if (ProgramService.IsTargetRunning(row.P) &&
+                QuietMessageBox.Show(Loc.T("L_Prog_RunningMsg"),
+                    Loc.T("L_Prog_RunningTitle"), MessageBoxButton.YesNo) != MessageBoxResult.Yes)
+                return;
+            try { _service.Launch(row.P); }
+            catch (PwException ex)
+            {
+                if (ex.Code == PwCode.NoPermission && App.AskRestartElevated()) return;
+                QuietMessageBox.Show(ex.UserMessage, Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageKind.Error);
+            }
+            catch (Exception ex)
+            {
+                _service?.Log.Error("行内启动未处理异常：" + ex);
+                QuietMessageBox.Show(Loc.T("L_Main_OpFailedDetail", ex.Message),
+                    Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageKind.Error);
+            }
+        }
+
+        /// <summary>行内「更新」：按最新规则重建工作区并重写快捷方式（等价详情页「更新指令」）。</summary>
+        private async void BtnUpdateOne_Click(object sender, RoutedEventArgs e)
+        {
+            if (RowFrom(sender) is not RowVM row) return;
+            while (true)
+            {
+                // 更新涉及文件替换与重试等待，放到后台线程并在遮罩上显示等待动画，避免界面像卡死
+                if (!await RunOneAsync(row.P, Loc.T("L_Main_BusyUpdate", row.P.DisplayName),
+                        p => _service.ApplyInstruction(p, allowEmptyRules: true)))
+                    return;
+
+                ConfigManager.Save(_cfg);
+                RefreshRows();
+
+                // 更新后仍有不一致项：说明数量、原因与影响，并提供重试/查看日志/稍后的出口
+                var reasons = WorkspaceUpdateReasons(row.P);
+                if (reasons.Count == 0)
+                {
+                    ShowNotice(Loc.T("L_Main_UpdateDone", row.P.DisplayName));
+                    return;
+                }
+
+                bool retry;
+                while (true)
+                {
+                    var choice = AskUpdateIncomplete(reasons);
+                    if (choice == UpdateChoice.ViewLog)
+                    {
+                        OpenManagerLog();
+                        continue; // 看完日志回到提示，由用户决定重试还是稍后
+                    }
+                    retry = choice == UpdateChoice.Retry;
+                    break;
+                }
+                if (!retry) return;
+            }
+        }
+
+        /// <summary>更新未完成弹窗的三个出口。</summary>
+        private enum UpdateChoice { Retry, ViewLog, Later }
+
+        /// <summary>更新后仍不一致：说明失败数量、真实原因与影响，按钮为重试/查看日志/稍后。</summary>
+        private UpdateChoice AskUpdateIncomplete(List<string> reasons)
+        {
+            int pending = WorkspaceManager.LastPendingCount;
+            string body = pending > 0
+                ? Loc.T("L_Main_UpdateIncompleteBody", pending,
+                        DescribeLinkFailure(WorkspaceManager.LastReplaceFailure))
+                : Loc.T("L_Main_UpdateConfigStale", string.Join("；", reasons));
+
+            var dialog = new MessageDialog(Loc.T("L_Main_UpdateIncompleteTitle"), body, MessageKind.Warning)
+            {
+                Owner = this
+            };
+            dialog.AddAction(Loc.T("L_Main_Later"), MessageBoxResult.Cancel);
+            dialog.AddAction(Loc.T("L_Main_ViewLog"), MessageBoxResult.No);
+            dialog.AddAction(Loc.T("L_Main_Retry"), MessageBoxResult.Yes, true);
+            dialog.ShowDialog();
+            return dialog.Result switch
+            {
+                MessageBoxResult.Yes => UpdateChoice.Retry,
+                MessageBoxResult.No => UpdateChoice.ViewLog,
+                _ => UpdateChoice.Later
+            };
+        }
+
+        /// <summary>把替换失败的系统错误翻译成人能看懂的说明，不做无根据的猜测。</summary>
+        private static string DescribeLinkFailure(string error)
+        {
+            if (string.IsNullOrWhiteSpace(error)) return Loc.T("L_Main_ReasonOther");
+            if (error.Contains("拒绝访问")
+                || error.Contains("Access is denied", StringComparison.OrdinalIgnoreCase)
+                || error.Contains("UnauthorizedAccess", StringComparison.OrdinalIgnoreCase))
+                return Loc.T("L_Main_ReasonDenied");
+            if (error.Contains("另一进程使用")
+                || error.Contains("another process", StringComparison.OrdinalIgnoreCase)
+                || error.Contains("共享", StringComparison.Ordinal)
+                || error.Contains("sharing violation", StringComparison.OrdinalIgnoreCase))
+                return Loc.T("L_Main_ReasonSharing");
+            return Loc.T("L_Main_ReasonOther");
+        }
+
+        /// <summary>用默认程序打开管理器日志（logs\manager.log）。</summary>
+        private static void OpenManagerLog()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(AppPaths.ManagerLogPath) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("打开日志失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>在独立 STA 线程上执行耗时操作并等待完成（异常原样抛回调用方）。</summary>
+        private static Task RunOnStaThreadAsync(Action action)
+        {
+            var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    action();
+                    tcs.TrySetResult(null);
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            }) { IsBackground = true, Name = "Pathwinder-Busy" };
+            thread.SetApartmentState(System.Threading.ApartmentState.STA);
+            thread.Start();
+            return tcs.Task;
+        }
+
+        /// <summary>显示忙碌遮罩（带不确定进度条）。</summary>
+        private void ShowBusy(string text)
+        {
+            TxtBusyText.Text = text ?? "";
+            BusyOverlay.Visibility = Visibility.Visible;
+            BusyOverlay.UpdateLayout();
+        }
+
+        private void HideBusy() => BusyOverlay.Visibility = Visibility.Collapsed;
+
+        /// <summary>带等待动画地执行单个程序的耗时操作；返回是否成功（异常已提示）。</summary>
+        private async Task<bool> RunOneAsync(ProgramEntry p, string busyText, Action<ProgramEntry> action)
+        {
+            ShowBusy(busyText);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                // 放到独立 STA 线程执行：不阻塞界面（遮罩上的进度条能正常动画），
+                // 同时满足快捷方式 COM（IShellLink）对单线程单元的要求
+                await RunOnStaThreadAsync(() => action(p));
+                return true;
+            }
+            catch (PwException ex)
+            {
+                if (ex.Code == PwCode.NoPermission && App.AskRestartElevated()) return false;
+                QuietMessageBox.Show(ex.UserMessage, Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageKind.Error);
+                return false;
+            }
+            catch (Exception ex)
+            {
+                _service?.Log.Error("单个操作未处理异常：" + ex);
+                QuietMessageBox.Show(Loc.T("L_Main_OpFailedDetail", ex.Message),
+                    Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageKind.Error);
+                return false;
+            }
+            finally
+            {
+                // 遮罩至少停留 700ms，避免操作太快时一闪而过
+                int remain = 700 - (int)watch.ElapsedMilliseconds;
+                if (remain > 0) await Task.Delay(remain);
+                HideBusy();
             }
         }
 
@@ -498,15 +991,15 @@ namespace PathwinderMgt.Views
             catch (PwException ex)
             {
                 if (ex.Code == PwCode.NoPermission && App.AskRestartElevated()) return false;
-                MessageBox.Show(ex.UserMessage, Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageBoxImage.Error);
+                QuietMessageBox.Show(ex.UserMessage, Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageKind.Error);
                 return false;
             }
             catch (Exception ex)
             {
                 // 非预期异常绝不允许闪退：记录后友好提示
                 _service?.Log.Error("单个操作未处理异常：" + ex);
-                MessageBox.Show(Loc.T("L_Main_OpFailedDetail", ex.Message),
-                    Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageBoxImage.Error);
+                QuietMessageBox.Show(Loc.T("L_Main_OpFailedDetail", ex.Message),
+                    Loc.T("L_Main_OpFailed"), MessageBoxButton.OK, MessageKind.Error);
                 return false;
             }
         }
@@ -519,9 +1012,11 @@ namespace PathwinderMgt.Views
             bool anyEmpty = targets.Select(r => r.P).Any(p =>
             {
                 var rules = p.OverrideRules;
+                // 排除规则没有目标目录，不参与“规则为空”的判断
                 return rules.Count == 0 ||
-                       rules.Any(r => string.IsNullOrWhiteSpace(r.OriginDirectory) ||
-                                      string.IsNullOrWhiteSpace(r.TargetDirectory));
+                       rules.Any(r => !r.Exclude &&
+                                      (string.IsNullOrWhiteSpace(r.OriginDirectory) ||
+                                       string.IsNullOrWhiteSpace(r.TargetDirectory)));
             });
             if (!anyEmpty) return true;
             return QuietMessageBox.Show(
@@ -532,7 +1027,7 @@ namespace PathwinderMgt.Views
         private void BtnAddAll_Click(object sender, RoutedEventArgs e)
         {
             var targets = Rows.Where(r => r.CanAdd).ToList();
-            if (targets.Count == 0) { MessageBox.Show(Loc.T("L_Main_NoAddTargets")); return; }
+            if (targets.Count == 0) { QuietMessageBox.Show(Loc.T("L_Main_NoAddTargets"), Loc.T("L_Common_Warning")); return; }
             if (ConfirmEmptyRules(targets) != true) return;
 
             var errors = RunBatch(targets, p => _service.ApplyInstruction(p, allowEmptyRules: true), out bool denied);
@@ -545,7 +1040,7 @@ namespace PathwinderMgt.Views
         private void BtnRemoveAll_Click(object sender, RoutedEventArgs e)
         {
             var targets = Rows.Where(r => r.CanRemove).ToList();
-            if (targets.Count == 0) { MessageBox.Show(Loc.T("L_Main_NoRemoveTargets")); return; }
+            if (targets.Count == 0) { QuietMessageBox.Show(Loc.T("L_Main_NoRemoveTargets"), Loc.T("L_Common_Warning")); return; }
             if (QuietMessageBox.Show(Loc.T("L_Main_ConfirmRemoveAll", targets.Count),
                     Loc.T("L_Main_Confirm"), MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
 
@@ -579,11 +1074,11 @@ namespace PathwinderMgt.Views
 
         private void ReportBatch(string op, int total, List<string> errors)
         {
-            StatusText.Text = Loc.T("L_Main_BatchDone", op, total - errors.Count, total);
+            ShowNotice(Loc.T("L_Main_BatchDone", op, total - errors.Count, total));
             if (errors.Count > 0)
-                MessageBox.Show(Loc.T("L_Main_BatchPartial", total - errors.Count, errors.Count,
+                QuietMessageBox.Show(Loc.T("L_Main_BatchPartial", total - errors.Count, errors.Count,
                                     string.Join(Environment.NewLine, errors)),
-                    Loc.T("L_Main_BatchResultTitle", op), MessageBoxButton.OK, MessageBoxImage.Warning);
+                    Loc.T("L_Main_BatchResultTitle", op), MessageBoxButton.OK, MessageKind.Warning);
         }
 
         // ---------------- 全部删除记录 ----------------
@@ -595,19 +1090,19 @@ namespace PathwinderMgt.Views
             int count = _cfg.Programs.Count(p => !p.Excluded);
             if (count == 0)
             {
-                MessageBox.Show(
+                QuietMessageBox.Show(
                     _cfg.Programs.Count > 0
                         ? Loc.T("L_Main_DeleteAllNoneExcluded")
                         : Loc.T("L_Main_DeleteAllNone"),
-                    Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageBoxImage.Information);
+                    Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageKind.Info);
                 return;
             }
             int skipped = _cfg.Programs.Count - count;
 
-            var result = MessageBox.Show(
+            var result = QuietMessageBox.Show(
                 Loc.T("L_Main_DeleteAllConfirm", count) +
                 (skipped > 0 ? Loc.T("L_Main_DeleteAllSkipped", skipped) : ""),
-                Loc.T("L_Main_DeleteAllTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                Loc.T("L_Main_DeleteAllTitle"), MessageBoxButton.YesNo, MessageKind.Warning, MessageBoxResult.No);
             if (result != MessageBoxResult.Yes) return;
 
             var btn = sender as Button;
@@ -645,17 +1140,17 @@ namespace PathwinderMgt.Views
 
                 if (errors.Count == 0)
                 {
-                    StatusText.Text = Loc.T("L_Main_DeleteDoneStatus", count);
-                    MessageBox.Show(Loc.T("L_Main_DeleteDoneMsg", count), Loc.T("L_Main_DeleteCompleteTitle"),
-                        MessageBoxButton.OK, MessageBoxImage.Information);
+                    ShowNotice(Loc.T("L_Main_DeleteDoneStatus", count));
+                    QuietMessageBox.Show(Loc.T("L_Main_DeleteDoneMsg", count), Loc.T("L_Main_DeleteCompleteTitle"),
+                        MessageBoxButton.OK, MessageKind.Info);
                 }
                 else
                 {
                     int ok = count - errors.Count;
-                    StatusText.Text = Loc.T("L_Main_DeletePartialStatus", ok, count);
-                    MessageBox.Show(Loc.T("L_Main_DeletePartialMsg", ok, errors.Count,
+                    ShowNotice(Loc.T("L_Main_DeletePartialStatus", ok, count));
+                    QuietMessageBox.Show(Loc.T("L_Main_DeletePartialMsg", ok, errors.Count,
                                         string.Join(Environment.NewLine, errors)),
-                        Loc.T("L_Main_DeleteResultTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                        Loc.T("L_Main_DeleteResultTitle"), MessageBoxButton.OK, MessageKind.Warning);
                 }
             }
             finally
@@ -674,7 +1169,7 @@ namespace PathwinderMgt.Views
 
         private void BtnDetail_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button b && b.Tag is RowVM row) OpenDetail(row.P);
+            if (RowFrom(sender) is RowVM row) OpenDetail(row.P);
         }
 
         private void LvPrograms_MouseDoubleClick(object sender, RoutedEventArgs e)
@@ -690,6 +1185,44 @@ namespace PathwinderMgt.Views
             // 只刷新受影响的那一行。详情窗口保存时会用拷贝替换成新的 ProgramEntry 实例，
             // 若走 RefreshRows() 会因引用不等而整表 Clear()+Add()，把滚动位置冲回顶部。
             RefreshRowAfterDetail(p.Id);
+            // 详情页删除记录后窗口已关闭，撤销条改由主窗口底部显示
+            if (dlg.DeletedInfo != null) ShowUndoDeletedRecord(dlg.DeletedInfo);
+        }
+
+        /// <summary>
+        /// 撤销「删除记录」：把缓存的记录放回原位置；删除前仍受管时按最新规则重建工作区与快捷方式。
+        /// 记录能恢复但重建指令失败时，单独提示（提示文案不再谎报"撤销失败"）。
+        /// </summary>
+        private void ShowUndoDeletedRecord(ProgramWindow.DeletedProgram deleted)
+        {
+            _undoBar.Show(Loc.T("L_Undo_RecordDeleted", deleted.Entry.DisplayName), () =>
+            {
+                var entry = deleted.Entry;
+                _cfg.Programs.Insert(Math.Min(deleted.Index, _cfg.Programs.Count), entry);
+                ConfigManager.Save(_cfg);
+                RefreshRows();
+                if (deleted.WasManaged)
+                {
+                    try
+                    {
+                        _service.ApplyInstruction(entry, allowEmptyRules: true);
+                        ConfigManager.Save(_cfg);
+                        RefreshRows();
+                    }
+                    catch (PwException ex)
+                    {
+                        Log.Warn($"撤销删除记录后重建指令失败：{entry.DisplayName}：{ex.UserMessage}");
+                        QuietMessageBox.Show(Loc.T("L_Undo_Partial", ex.UserMessage), Loc.T("L_Undo_FailedTitle"),
+                            MessageBoxButton.OK, MessageKind.Warning);
+                    }
+                    catch (Exception ex)
+                    {
+                        Log.Warn($"撤销删除记录后重建指令失败：{entry.DisplayName}：{ex.Message}");
+                        QuietMessageBox.Show(Loc.T("L_Undo_Partial", ex.Message), Loc.T("L_Undo_FailedTitle"),
+                            MessageBoxButton.OK, MessageKind.Warning);
+                    }
+                }
+            });
         }
 
         /// <summary>按 Id 就地更新详情窗口改动的那一行；记录数变化（新增/删除）才整表刷新。</summary>
@@ -728,8 +1261,8 @@ namespace PathwinderMgt.Views
             {
                 _cfg.Settings.ShortcutPrefix = dlg.PrefixResult;
                 ConfigManager.Save(_cfg);
-                MessageBox.Show(Loc.T("L_Main_PrefixSaved"), Loc.T("L_Common_Warning"),
-                    MessageBoxButton.OK, MessageBoxImage.Information);
+                QuietMessageBox.Show(Loc.T("L_Main_PrefixSaved"), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Info);
             }
         }
 
@@ -742,9 +1275,6 @@ namespace PathwinderMgt.Views
                 var result = await Task.Run(() => CleanupManager.Run(_cfg));
                 ConfigManager.Save(_cfg);
                 RefreshRows();
-                // RefreshRows 在行集合没变化时不会重建容器，此时若某行内容（显示名/路径）变过，
-                // Auto 列宽仍是旧值。刷新是用户表达"按当前数据重排"的意图，这里兜底重算一次。
-                RecalculateAutoColumns();
                 if (_cfg.Settings.LastCleanupTime is DateTime t)
                 {
                     _cleanupTime = t;
@@ -753,9 +1283,42 @@ namespace PathwinderMgt.Views
                 }
                 UpdateCleanupText();
                 AnimateRowsIn();
+                _ = RefreshOverviewAsync(); // 清理可能腾出空间，概览占用随之更新
             }
-            catch (Exception ex) { MessageBox.Show(ex.Message, Loc.T("L_Main_RefreshFailed")); }
+            catch (Exception ex) { QuietMessageBox.Show(ex.Message, Loc.T("L_Main_RefreshFailed")); }
             finally { StopSpin(); } // 列表刷新结束才解除禁用
+        }
+
+        /// <summary>主窗口快捷键（I4）：F5 刷新、Ctrl+N 添加程序、Ctrl+F 聚焦搜索、Esc 清空搜索。</summary>
+        private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
+
+            if (e.Key == Key.F5)
+            {
+                e.Handled = true;
+                if (!BtnRefresh.IsEnabled) return; // 刷新中不重复触发
+                BtnRefresh_Click(BtnRefresh, new RoutedEventArgs());
+                return;
+            }
+            if (ctrl && e.Key == Key.N)
+            {
+                e.Handled = true;
+                BtnAddFiles_Click(null, new RoutedEventArgs()); // 导入按钮的处理逻辑不依赖 sender
+                return;
+            }
+            if (ctrl && e.Key == Key.F)
+            {
+                e.Handled = true;
+                TxtSearch.Focus();
+                TxtSearch.SelectAll();
+                return;
+            }
+            if (e.Key == Key.Escape && TxtSearch.Text.Length > 0)
+            {
+                e.Handled = true;
+                TxtSearch.Clear();
+            }
         }
 
         /// <summary>开始刷新：图标持续旋转 + 按钮禁用（刷新期间不可重复点击）。</summary>
@@ -787,22 +1350,35 @@ namespace PathwinderMgt.Views
             BtnRefresh.IsEnabled = true;
         }
 
-        /// <summary>刷新完成后让列表行依次淡入，用列表动画替代左下角的“已刷新”文字提示。</summary>
+        /// <summary>
+        /// 刷新完成后让「当前视口内」的行依次淡入。按行在视口中的实际位置取前 14 行，
+        /// 因此滚动到列表任意位置再刷新，都能看到这段动效（不再固定只动前 14 条数据）。
+        /// </summary>
         private void AnimateRowsIn()
         {
-            UpdateLayout(); // 先完成布局，确保当前可见行已生成容器
+            UpdateLayout(); // 先完成布局，确保可见行已生成容器
             var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-            int index = 0;
-            foreach (var row in Rows)
+            var targets = new List<ListBoxItem>();
+            for (int i = 0; i < Rows.Count; i++)
             {
-                if (LvPrograms.ItemContainerGenerator.ContainerFromItem(row) is not ListViewItem container) continue;
+                if (LvPrograms.ItemContainerGenerator.ContainerFromIndex(i) is not ListBoxItem container) continue;
+                double top;
+                try { top = container.TransformToAncestor(LvPrograms).Transform(new Point(0, 0)).Y; }
+                catch { continue; }
+                // 只取落在列表可视区域内的行
+                if (top + container.ActualHeight < 0 || top > LvPrograms.ActualHeight) continue;
+                targets.Add(container);
+                if (targets.Count >= 14) break; // 交错行数上限，避免长列表拖慢
+            }
+
+            for (int i = 0; i < targets.Count; i++)
+            {
                 var fade = new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(240))
                 {
-                    BeginTime = TimeSpan.FromMilliseconds(Math.Min(index, 10) * 28),
+                    BeginTime = TimeSpan.FromMilliseconds(i * 28),
                     EasingFunction = ease
                 };
-                container.BeginAnimation(UIElement.OpacityProperty, fade);
-                if (++index >= 14) break; // 只对前 14 行做交错动画，避免长列表刷新时拖慢
+                targets[i].BeginAnimation(UIElement.OpacityProperty, fade);
             }
         }
     }
@@ -834,18 +1410,63 @@ namespace PathwinderMgt.Views
         }
     }
 
+    /// <summary>带可选复选框的消息框结果：Result 为按钮结果，Checked 为复选框勾选状态。</summary>
+    internal sealed class OptionMessageResult
+    {
+        public MessageBoxResult Result { get; init; }
+        public bool Checked { get; init; }
+    }
+
     /// <summary>
-    /// 无提示音的 MessageBox：添加 / 更新 / 移除指令等高频操作不播放系统提示音。
-    /// Windows 的提示音由消息框图标触发（无图标即静音），因此统一使用 MessageBoxImage.None。
+    /// 应用内统一的消息框入口：使用 MessageDialog（圆角卡片、主题配色、图标语义化），
+    /// 不播放任何系统提示音；同时保留 MessageBox 的按钮与默认结果语义。
     /// </summary>
     internal static class QuietMessageBox
     {
         public static MessageBoxResult Show(string text, string title,
-                                            MessageBoxButton buttons = MessageBoxButton.OK)
-            => MessageBox.Show(text, title, buttons, MessageBoxImage.None);
+                                            MessageBoxButton buttons = MessageBoxButton.OK,
+                                            MessageKind kind = MessageKind.Info,
+                                            MessageBoxResult defaultResult = MessageBoxResult.None)
+            => Show(null, text, title, buttons, kind, defaultResult);
 
         public static MessageBoxResult Show(Window owner, string text, string title,
-                                            MessageBoxButton buttons = MessageBoxButton.OK)
-            => MessageBox.Show(owner, text, title, buttons, MessageBoxImage.None);
+                                            MessageBoxButton buttons = MessageBoxButton.OK,
+                                            MessageKind kind = MessageKind.Info,
+                                            MessageBoxResult defaultResult = MessageBoxResult.None)
+        {
+            var dialog = new MessageDialog(title, text, buttons, kind, defaultResult);
+            ShowDialog(owner, dialog);
+            return dialog.Result;
+        }
+
+        /// <summary>
+        /// 带一个可选复选框（默认不勾选）的消息框：用于「删除记录 + 是否同时删除沙箱数据」这类
+        /// 主按钮之外的可选附加动作。勾选结果通过 OptionMessageResult.Checked 返回。
+        /// </summary>
+        public static OptionMessageResult ShowWithOption(Window owner, string text, string title, string optionText,
+                                                         MessageBoxButton buttons = MessageBoxButton.OKCancel,
+                                                         MessageKind kind = MessageKind.Warning,
+                                                         MessageBoxResult defaultResult = MessageBoxResult.None)
+        {
+            var dialog = new MessageDialog(title, text, buttons, kind, optionText, defaultResult);
+            ShowDialog(owner, dialog);
+            return new OptionMessageResult { Result = dialog.Result, Checked = dialog.OptionChecked };
+        }
+
+        /// <summary>确定宿主窗口后以模态方式打开；没有活动窗口时居中屏幕显示。</summary>
+        private static void ShowDialog(Window owner, MessageDialog dialog)
+        {
+            var effectiveOwner = owner
+                ?? Application.Current?.Windows.OfType<Window>().FirstOrDefault(w => w.IsActive);
+            if (effectiveOwner != null && effectiveOwner != dialog && effectiveOwner.IsVisible)
+            {
+                dialog.Owner = effectiveOwner;
+            }
+            else
+            {
+                dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
+            }
+            dialog.ShowDialog();
+        }
     }
 }

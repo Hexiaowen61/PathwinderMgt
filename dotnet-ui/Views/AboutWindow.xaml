@@ -2,14 +2,76 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="clr-namespace:PathwinderMgt.Views"
-    Title="{DynamicResource L_About_Title}" Height="520" Width="640"
+    Title="{DynamicResource L_About_Title}" Height="620" Width="820"
+    Icon="pack://application:,,,/app.ico"
     WindowStartupLocation="CenterOwner"
     ResizeMode="NoResize"
     ShowInTaskbar="False"
+    UseLayoutRounding="True"
+    SnapsToDevicePixels="True"
     Background="{DynamicResource WindowBg}"
     FontFamily="Microsoft YaHei" FontSize="13">
 
     <Window.Resources>
+        <!-- 左栏分区导航项：选中浅强调底 + 强调字 + 中等字重，悬停浅灰底 -->
+        <Style x:Key="NavItem" TargetType="RadioButton">
+            <Setter Property="Height" Value="36"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+            <Setter Property="Padding" Value="14,0"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBody}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="8"
+                            Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverSoft}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource RowSelected}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Accent}"/>
+                                <Setter Property="FontWeight" Value="Medium"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 内容卡片：白底、细边、圆角 10 -->
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource Surface}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="20"/>
+            <Setter Property="Margin" Value="0,0,0,16"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+        </Style>
+
+        <!-- 卡片标题 -->
+        <Style x:Key="CardTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="Margin" Value="0,0,0,8"/>
+        </Style>
+
+        <!-- 卡片说明：12.5、灰色、可换行 -->
+        <Style x:Key="CardDesc" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="19"/>
+            <Setter Property="Margin" Value="0,0,0,12"/>
+        </Style>
+
         <Style x:Key="ChipBtn" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource HoverSoft}" />
             <Setter Property="BorderThickness" Value="0" />
@@ -37,191 +99,301 @@
         </Style>
     </Window.Resources>
 
-    <Grid Margin="24">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <!-- 外壳：浅灰底 + 白色圆角大容器 -->
+    <Grid Margin="10">
+        <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+            CornerRadius="12" SnapsToDevicePixels="True">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="176"/>
+                    <ColumnDefinition Width="1"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
 
-        <!-- 内容区域（窗口标题栏已显示应用名与版本，页面内不再重复大标题） -->
-        <ScrollViewer Grid.Row="0" Padding="2" VerticalScrollBarVisibility="Auto">
-            <StackPanel>
-                <!-- 介绍 -->
-                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                    CornerRadius="6" Padding="16" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="{DynamicResource L_About_About}" FontSize="14" FontWeight="SemiBold"
-                            Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,10" />
-                        <!-- 联系方式按钮：首次启动满 3 天后才显示 -->
-                        <WrapPanel local:DelayedReveal.MinDays="3">
-                            <Button Style="{StaticResource ChipBtn}" Click="CopyChip_Click"
-                                Tag="393135223">
-                                <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" Text="QQ 393135223" />
-                            </Button>
-                            <Button Style="{StaticResource ChipBtn}" Click="CopyChip_Click"
-                                Tag="301802646">
-                                <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" Text="{DynamicResource L_About_Group}" />
-                            </Button>
-                            <Button Style="{StaticResource ChipBtn}" Click="CopyChip_Click"
-                                Tag="Hexiaowen">
-                                <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" Text="{DynamicResource L_About_Coolapk}" />
-                            </Button>
-                        </WrapPanel>
-                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,6,0,0">
-                            <Hyperlink NavigateUri="https://gitee.com/Hexiaowen61"
-                                RequestNavigate="Link_RequestNavigate"
-                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
-                                gitee
-                            </Hyperlink>
-                            <Run Text="{DynamicResource L_About_Homepage}" />
-                        </TextBlock>
-                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,4,0,0">
-                            <Hyperlink NavigateUri="https://www.bilibili.com/video/BV1vinm61E3e?vd_source=980a22801471db3a0b2614e3feadcb7b"
-                                RequestNavigate="Link_RequestNavigate"
-                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
-                                bilibili
-                            </Hyperlink>
-                            <Run Text="{DynamicResource L_About_Video}" />
-                        </TextBlock>
+                <!-- 左栏：分区导航 -->
+                <Border Grid.Column="0" Background="{DynamicResource SurfaceAlt}" CornerRadius="11,0,0,11">
+                    <StackPanel Margin="12,16,12,12">
+                        <RadioButton x:Name="NavBasic" GroupName="AboutNav" Style="{StaticResource NavItem}"
+                            IsChecked="True" Content="{DynamicResource L_About_NavBasic}"/>
+                        <RadioButton x:Name="NavNotes" GroupName="AboutNav" Style="{StaticResource NavItem}"
+                            Content="{DynamicResource L_About_Notes}"/>
+                        <RadioButton x:Name="NavOpenSource" GroupName="AboutNav" Style="{StaticResource NavItem}"
+                            Content="{DynamicResource L_About_OpenSource}"/>
+                        <RadioButton x:Name="NavChangelog" GroupName="AboutNav" Style="{StaticResource NavItem}"
+                            Content="{DynamicResource L_About_Changelog}"/>
+                    </StackPanel>
+                </Border>
 
-                        <!-- 下载地址 -->
-                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,10,0,0">
-                            <Hyperlink NavigateUri="https://github.com/Hexiaowen61/PathwinderMgt/releases"
-                                RequestNavigate="Link_RequestNavigate"
-                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
-                                <Run Text="{DynamicResource L_About_Releases}" />
-                            </Hyperlink>
-                            <Run Text=" — GitHub Releases" />
-                        </TextBlock>
-                        <!-- 分享 / 日志 / 检查更新 -->
-                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                            <Button Name="ShareButton" Content="{DynamicResource L_About_Share}" Click="ShareButton_Click"
-                                Style="{StaticResource ToolbarBtn}" />
-                            <Button Content="{DynamicResource L_About_OpenLogs}" Click="BtnOpenLogs_Click"
-                                Style="{StaticResource ToolbarBtn}" />
-                            <Button Name="BtnCheckUpdate" Content="{DynamicResource L_About_CheckUpdate}" Click="CheckUpdate_Click"
-                                Style="{StaticResource ToolbarBtn}" />
+                <!-- 左右栏分隔线 -->
+                <Border Grid.Column="1" Background="{DynamicResource Divider}"/>
+
+                <!-- 右栏：内容区 + 底部操作条 -->
+                <Grid Grid.Column="2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <ScrollViewer x:Name="ContentScroll" Grid.Row="0" Padding="40,24" VerticalScrollBarVisibility="Auto">
+                        <Grid>
+                            <!-- 1. 基本信息 & 介绍 -->
+                            <StackPanel x:Name="SecBasic">
+                                <StackPanel.Style>
+                                    <Style TargetType="StackPanel">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavBasic}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </StackPanel.Style>
+
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_About}" />
+                                        <!-- 版本号：与窗口标题保持一致，语言切换时同步更新；
+                                             连续点击 5 次可显示 / 隐藏「设置 → 测试案例」页 -->
+                                        <TextBlock Name="TxtVersion" FontSize="12.5" Foreground="{DynamicResource TextMuted}"
+                                            Margin="0,0,0,10" MouseLeftButtonUp="TxtVersion_Click" />
+                                        <TextBlock Name="TxtTestHint" FontSize="12" Foreground="{DynamicResource Success}"
+                                            Margin="0,0,0,10" Visibility="Collapsed" />
+                                        <!-- 联系方式按钮：首次启动满 3 天后才显示 -->
+                                        <WrapPanel local:DelayedReveal.MinDays="3">
+                                            <Button Style="{StaticResource ChipBtn}" Click="CopyChip_Click"
+                                                Tag="393135223">
+                                                <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" Text="QQ 393135223" />
+                                            </Button>
+                                            <Button Style="{StaticResource ChipBtn}" Click="CopyChip_Click"
+                                                Tag="301802646">
+                                                <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" Text="{DynamicResource L_About_Group}" />
+                                            </Button>
+                                            <Button Style="{StaticResource ChipBtn}" Click="CopyChip_Click"
+                                                Tag="Hexiaowen">
+                                                <TextBlock FontSize="12" Foreground="{DynamicResource TextSecondary}" Text="{DynamicResource L_About_Coolapk}" />
+                                            </Button>
+                                        </WrapPanel>
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,6,0,0">
+                                            <Hyperlink NavigateUri="https://gitee.com/Hexiaowen61"
+                                                RequestNavigate="Link_RequestNavigate"
+                                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
+                                                gitee
+                                            </Hyperlink>
+                                            <Run Text="{DynamicResource L_About_Homepage}" />
+                                        </TextBlock>
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,4,0,0">
+                                            <Hyperlink NavigateUri="https://www.bilibili.com/video/BV1vinm61E3e?vd_source=980a22801471db3a0b2614e3feadcb7b"
+                                                RequestNavigate="Link_RequestNavigate"
+                                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
+                                                bilibili
+                                            </Hyperlink>
+                                            <Run Text="{DynamicResource L_About_Video}" />
+                                        </TextBlock>
+
+                                        <!-- 下载地址 -->
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,10,0,0">
+                                            <Hyperlink NavigateUri="https://github.com/Hexiaowen61/PathwinderMgt/releases"
+                                                RequestNavigate="Link_RequestNavigate"
+                                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
+                                                <Run Text="{DynamicResource L_About_Releases}" />
+                                            </Hyperlink>
+                                            <Run Text=" — GitHub Releases" />
+                                        </TextBlock>
+                                        <!-- 操作按钮按用途分两组：分享与帮助 / 诊断与更新；组内 8px、组间 8px 行距 -->
+                                        <Grid Margin="0,12,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" MinWidth="62"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <TextBlock Grid.Row="0" Grid.Column="0" Text="{DynamicResource L_About_GroupShare}"
+                                                FontSize="12" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Row="0" Grid.Column="1" Orientation="Horizontal">
+                                                <Button Name="ShareButton" Content="{DynamicResource L_About_Share}" Click="ShareButton_Click"
+                                                    Style="{StaticResource ToolbarBtn}" />
+                                                <Button Name="BtnGuide" Content="{DynamicResource L_Main_Guide}" Click="BtnGuide_Click"
+                                                    Style="{StaticResource ToolbarBtn}" Margin="8,0,0,0" />
+                                            </StackPanel>
+
+                                            <TextBlock Grid.Row="1" Grid.Column="0" Text="{DynamicResource L_About_GroupDiag}"
+                                                FontSize="12" Foreground="{DynamicResource TextMuted}" VerticalAlignment="Center"
+                                                Margin="0,8,0,0"/>
+                                            <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Margin="0,8,0,0">
+                                                <Button Content="{DynamicResource L_About_OpenLogs}" Click="BtnOpenLogs_Click"
+                                                    Style="{StaticResource ToolbarBtn}" />
+                                                <Button Content="{DynamicResource L_About_ExportDiag}" Click="BtnExportDiag_Click"
+                                                    Style="{StaticResource ToolbarBtn}" Margin="8,0,0,0"
+                                                    ToolTip="{DynamicResource L_About_ExportDiagTip}" />
+                                                <Button Name="BtnCheckUpdate" Content="{DynamicResource L_About_CheckUpdate}" Click="CheckUpdate_Click"
+                                                    Style="{StaticResource ToolbarBtn}" Margin="8,0,0,0" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <!-- 检查更新进度 / 下载安装包进度（下载时可取消） -->
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <ProgressBar Name="CheckUpdateProgress" Grid.Column="0" Height="3" IsIndeterminate="True"
+                                                Foreground="{DynamicResource Accent}" Background="Transparent" BorderThickness="0"
+                                                VerticalAlignment="Center" Margin="0,6,0,0" Visibility="Collapsed" />
+                                            <Button Name="BtnCancelDownload" Grid.Column="1" Content="{DynamicResource L_About_CancelDownload}"
+                                                Style="{StaticResource ToolbarBtn}" Padding="10,2" Margin="8,0,0,0"
+                                                Visibility="Collapsed" Click="BtnCancelDownload_Click" />
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- 应用介绍 -->
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_Intro}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Text="{DynamicResource L_About_Intro1}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Intro2}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Intro3}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Intro4}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Intro5}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 2. 使用注意事项 -->
+                            <StackPanel x:Name="SecNotes">
+                                <StackPanel.Style>
+                                    <Style TargetType="StackPanel">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavNotes}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </StackPanel.Style>
+
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_Notes}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Text="{DynamicResource L_About_Note1}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,4,0,0" Text="{DynamicResource L_About_Note2}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="18,2,0,0" Text="{DynamicResource L_About_Note2a}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="18,2,0,0" Text="{DynamicResource L_About_Note2b}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,8,0,0"
+                                            Text="{DynamicResource L_About_Note3}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Note4}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Note5}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Note6}" />
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
+                                            Margin="0,6,0,0"
+                                            Text="{DynamicResource L_About_Note7}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 3. 开源地址（三行链接 + 说明） -->
+                            <StackPanel x:Name="SecOpenSource">
+                                <StackPanel.Style>
+                                    <Style TargetType="StackPanel">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavOpenSource}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </StackPanel.Style>
+
+                                <Border Style="{StaticResource Card}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_OpenSource}" />
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,2,0,0">
+                                            <Hyperlink NavigateUri="https://github.com/Hexiaowen61/PathwinderMgt/"
+                                                RequestNavigate="Link_RequestNavigate"
+                                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
+                                                PathwinderMgt
+                                            </Hyperlink>
+                                            <Run Text="{DynamicResource L_About_RepoGui}" />
+                                        </TextBlock>
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,6,0,0">
+                                            <Hyperlink NavigateUri="https://github.com/samuelgr/Hookshot"
+                                                RequestNavigate="Link_RequestNavigate"
+                                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
+                                                Hookshot
+                                            </Hyperlink>
+                                            <Run Text="{DynamicResource L_About_RepoInject}" />
+                                        </TextBlock>
+                                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,6,0,0">
+                                            <Hyperlink NavigateUri="https://github.com/samuelgr/Pathwinder"
+                                                RequestNavigate="Link_RequestNavigate"
+                                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
+                                                Pathwinder
+                                            </Hyperlink>
+                                            <Run Text="{DynamicResource L_About_RepoRedirect}" />
+                                        </TextBlock>
+                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}" LineHeight="19"
+                                            Margin="0,16,0,0" FontSize="12.5"
+                                            Text="{DynamicResource L_About_Thanks}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+
+                            <!-- 4. 更新记录（读取 resources\changelog.txt）；高度随窗口自适应，不留大片空白 -->
+                            <Grid x:Name="SecChangelog" Height="{Binding ViewportHeight, ElementName=ContentScroll}">
+                                <Grid.Style>
+                                    <Style TargetType="Grid">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsChecked, ElementName=NavChangelog}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Grid.Style>
+
+                                <Border Style="{StaticResource Card}" Margin="0">
+                                    <!-- 更新记录文档自带标题，这里不再重复标题、也不套第二层边框 -->
+                                    <FlowDocumentScrollViewer Name="TxtChangelog"
+                                        IsToolBarVisible="False"
+                                        VerticalScrollBarVisibility="Auto"
+                                        HorizontalScrollBarVisibility="Disabled"/>
+                                </Border>
+                            </Grid>
+                        </Grid>
+                    </ScrollViewer>
+
+                    <!-- 底部操作条：右对齐按钮 -->
+                    <Border Grid.Row="1" Background="{DynamicResource Surface}"
+                        BorderBrush="{DynamicResource Divider}" BorderThickness="0,1,0,0" Padding="20,14">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Name="OkButton" Content="{DynamicResource L_Common_Ok}" Click="OkButton_Click"
+                                Style="{StaticResource PrimaryBtn}" Margin="0" />
                         </StackPanel>
-                        <ProgressBar Name="CheckUpdateProgress" Height="3" IsIndeterminate="True"
-                            Foreground="{DynamicResource Accent}" Background="Transparent" BorderThickness="0"
-                            Margin="0,6,0,0" Visibility="Collapsed" />
-                    </StackPanel>
-                </Border>
-                <!-- 应用介绍 -->
-                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                    CornerRadius="6" Padding="16" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="{DynamicResource L_About_Intro}" FontSize="14" FontWeight="SemiBold"
-                            Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,8" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Text="{DynamicResource L_About_Intro1}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Intro2}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Intro3}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Intro4}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Intro5}" />
-                    </StackPanel>
-                </Border>
-
-                <!-- 使用注意事项 -->
-                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                    CornerRadius="6" Padding="16" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="{DynamicResource L_About_Notes}" FontSize="14" FontWeight="SemiBold"
-                            Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,8" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Text="{DynamicResource L_About_Note1}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,4,0,0" Text="{DynamicResource L_About_Note2}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="18,2,0,0" Text="{DynamicResource L_About_Note2a}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="18,2,0,0" Text="{DynamicResource L_About_Note2b}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,8,0,0"
-                            Text="{DynamicResource L_About_Note3}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Note4}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Note5}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Note6}" />
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                            Margin="0,6,0,0"
-                            Text="{DynamicResource L_About_Note7}" />
-                    </StackPanel>
-                </Border>
-
-                <!-- 开源地址 -->
-                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                      CornerRadius="6" Padding="16" Margin="0,0,0,12">
-                    <StackPanel>
-                        <TextBlock Text="{DynamicResource L_About_OpenSource}" FontSize="14" FontWeight="SemiBold"
-                            Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,8" />
-                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20">
-                            <Hyperlink NavigateUri="https://github.com/Hexiaowen61/PathwinderMgt/"
-                                RequestNavigate="Link_RequestNavigate"
-                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
-                                PathwinderMgt
-                            </Hyperlink>
-                            <Run Text="{DynamicResource L_About_RepoGui}" />
-                        </TextBlock>
-                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,6,0,0">
-                            <Hyperlink NavigateUri="https://github.com/samuelgr/Hookshot"
-                                RequestNavigate="Link_RequestNavigate"
-                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
-                                Hookshot
-                            </Hyperlink>
-                            <Run Text="{DynamicResource L_About_RepoInject}" />
-                        </TextBlock>
-                        <TextBlock Foreground="{DynamicResource TextSecondary}" LineHeight="20" Margin="0,6,0,0">
-                            <Hyperlink NavigateUri="https://github.com/samuelgr/Pathwinder"
-                                RequestNavigate="Link_RequestNavigate"
-                                Foreground="{DynamicResource Accent}" TextDecorations="Underline">
-                                Pathwinder
-                            </Hyperlink>
-                            <Run Text="{DynamicResource L_About_RepoRedirect}" />
-                        </TextBlock>
-                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextMuted}" LineHeight="18"
-                            Margin="0,10,0,0" FontSize="12"
-                            Text="{DynamicResource L_About_Thanks}" />
-                    </StackPanel>
-                </Border>
-
-                <!-- 更新记录（读取 resources\changelog.txt，放在界面最末尾） -->
-                <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                    CornerRadius="6" Padding="16" Margin="0,0,0,0">
-                    <StackPanel>
-                        <TextBlock Text="{DynamicResource L_About_Changelog}" FontSize="14" FontWeight="SemiBold"
-                            Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,8" />
-                        <Border Background="{DynamicResource SurfaceAlt}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
-                            CornerRadius="4" Padding="10">
-                            <FlowDocumentScrollViewer Name="TxtChangelog" Height="300"
-                                IsToolBarVisible="False"
-                                VerticalScrollBarVisibility="Auto"
-                                HorizontalScrollBarVisibility="Disabled"/>
-                        </Border>
-                    </StackPanel>
-                </Border>
-
-            </StackPanel>
-        </ScrollViewer>
-
-        <!-- 底部按钮 -->
-        <StackPanel Grid.Row="1" Orientation="Horizontal"
-            HorizontalAlignment="Right" Margin="0,20,0,0">
-            <Button Name="OkButton" Content="{DynamicResource L_Common_Ok}" Click="OkButton_Click"
-                Style="{StaticResource PrimaryBtn}" />
-        </StackPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

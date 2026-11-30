@@ -14,21 +14,29 @@ namespace PathwinderMgt.Views
 
         private readonly AppConfig _cfg;
         private readonly Rule _builtInRule; // 内置全局规则（全局默认路径即其 OriginDirectory）
-        private readonly string _initialTheme; // 打开设置前的主题，点「取消」时恢复
+        private readonly string _initialTheme; // 打开设置前的生效主题，点「取消」时恢复
+        private readonly string _initialManualTheme; // 打开设置前保存的手动主题（取消跟随后使用）
+        private readonly bool _initialFollowSystem; // 打开设置前是否跟随系统主题
         private readonly string _initialLanguage; // 打开设置前的语言，点「取消」时恢复
         private readonly string _initialPrefix; // 以下四个是「打开时」的快照，只有改动过才允许保存
         private readonly string _initialGlobalOrigin;
         private readonly bool _initialSuppressVcRuntime;
+        private bool _fillingThemeChoice; // 回填外观选项期间抑制 Checked 事件
 
         public SettingsWindow(string currentPrefix, AppConfig cfg)
         {
             InitializeComponent();
 
+            // 隐藏的「测试案例」页：在「关于」连续点击版本号 5 次后显示
+            if (DevFlags.ShowTestCases) NavTest.Visibility = Visibility.Visible;
+
             _cfg = cfg;
             _builtInRule = cfg?.GlobalRules?.Find(r => r.BuiltIn);
 
             // 先记录初始值，再填充控件（填充过程的 TextChanged 也能正确算出「未改动」）
+            _initialFollowSystem = ThemeManager.FollowingSystem;
             _initialTheme = ThemeManager.Normalize(ThemeManager.Current);
+            _initialManualTheme = ThemeManager.Normalize(_cfg?.Settings?.Theme);
             _initialLanguage = Loc.Normalize(Loc.Current);
             _initialGlobalOrigin = CurrentGlobalOrigin();
             _initialSuppressVcRuntime = _cfg?.Settings?.SuppressVcRuntimePrompt == true;
@@ -37,6 +45,7 @@ namespace PathwinderMgt.Views
             PrefixBox.Text = _initialPrefix;
             GlobalOriginBox.Text = _initialGlobalOrigin;
             ChkSuppressVcRuntime.IsChecked = _initialSuppressVcRuntime;
+            FillThemeChoice(_initialFollowSystem, _initialManualTheme);
 
             PrefixBox.TextChanged += (_, _) => { UpdatePreview(); UpdateDirty(); };
             GlobalOriginBox.TextChanged += (_, _) => UpdateDirty();
@@ -44,7 +53,6 @@ namespace PathwinderMgt.Views
             ChkSuppressVcRuntime.Unchecked += (_, _) => UpdateDirty();
 
             UpdatePreview();
-            UpdateThemeButton();
             UpdateLanguageButton();
             UpdateDirty();
 
@@ -55,7 +63,6 @@ namespace PathwinderMgt.Views
 
         private void OnLanguageChanged()
         {
-            UpdateThemeButton();
             UpdateLanguageButton();
             UpdatePreview();
         }
@@ -68,6 +75,8 @@ namespace PathwinderMgt.Views
                 !string.Equals(NormalizePath(GlobalOriginBox.Text), NormalizePath(_initialGlobalOrigin),
                     StringComparison.OrdinalIgnoreCase) ||
                 (ChkSuppressVcRuntime.IsChecked == true) != _initialSuppressVcRuntime ||
+                (ChkFollowSystem.IsChecked == true) != _initialFollowSystem ||
+                !string.Equals(SelectedManualTheme, _initialManualTheme, StringComparison.Ordinal) ||
                 !string.Equals(ThemeManager.Current, _initialTheme, StringComparison.Ordinal) ||
                 !string.Equals(Loc.Normalize(Loc.Current), _initialLanguage, StringComparison.Ordinal);
             BtnSave.IsEnabled = dirty;
@@ -99,26 +108,65 @@ namespace PathwinderMgt.Views
             ConfigManager.Save(_cfg);
         }
 
-        /// <summary>主题按钮文案始终显示当前实际生效的主题。</summary>
-        private void UpdateThemeButton()
+        /// <summary>按「跟随系统 / 手动主题」回填外观控件（不触发应用，只调整界面状态）。</summary>
+        private void FillThemeChoice(bool followSystem, string manualTheme)
         {
-            BtnTheme.Content = ThemeManager.IsDark ? Loc.T("L_Settings_ThemeDark") : Loc.T("L_Settings_ThemeLight");
-            BtnTheme.ToolTip = ThemeManager.IsDark ? Loc.T("L_Settings_ThemeTipDark") : Loc.T("L_Settings_ThemeTipLight");
+            string normalized = ThemeManager.Normalize(manualTheme);
+            _fillingThemeChoice = true;
+            ChkFollowSystem.IsChecked = followSystem;
+            RdoLight.IsChecked = normalized == ThemeManager.Light;
+            RdoDark.IsChecked = normalized == ThemeManager.Dark;
+            // 跟随系统时手动两项禁用（取消勾选后才能选浅色/深色）
+            RdoLight.IsEnabled = !followSystem;
+            RdoDark.IsEnabled = !followSystem;
+            _fillingThemeChoice = false;
         }
 
-        /// <summary>点击切换主题：立即生效，确定时写入配置。</summary>
-        private void BtnTheme_Click(object sender, RoutedEventArgs e)
+        /// <summary>当前选中的手动主题（跟随系统时只是待用值，不生效）。</summary>
+        private string SelectedManualTheme =>
+            RdoDark.IsChecked == true ? ThemeManager.Dark : ThemeManager.Light;
+
+        /// <summary>勾选/取消「跟随系统」：立即应用对应主题，确定时写入配置。</summary>
+        private void FollowSystem_Changed(object sender, RoutedEventArgs e)
         {
-            ThemeManager.Apply(ThemeManager.IsDark ? ThemeManager.Light : ThemeManager.Dark);
-            UpdateThemeButton();
+            if (_fillingThemeChoice) return;
+
+            bool follow = ChkFollowSystem.IsChecked == true;
+            RdoLight.IsEnabled = !follow;
+            RdoDark.IsEnabled = !follow;
+            ThemeManager.ApplyFromSettings(follow, SelectedManualTheme);
             UpdateDirty();
         }
 
-        /// <summary>把当前主题写入 config.json（无变化时不写盘）。</summary>
+        /// <summary>手动选择浅色/深色：立即应用并关闭跟随（跟随状态下两项被禁用，不会触发）。</summary>
+        private void ManualTheme_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_fillingThemeChoice) return;
+
+            _fillingThemeChoice = true;
+            ChkFollowSystem.IsChecked = false;
+            _fillingThemeChoice = false;
+
+            RdoLight.IsEnabled = true;
+            RdoDark.IsEnabled = true;
+            ThemeManager.ApplyFromSettings(false, SelectedManualTheme);
+            UpdateDirty();
+        }
+
+        /// <summary>
+        /// 把当前主题选择写入 config.json（无变化时不写盘）。
+        /// 跟随系统时保留已保存的手动主题，取消跟随后仍回到用户上次的选择。
+        /// </summary>
         private void PersistTheme()
         {
-            if (_cfg == null || _cfg.Settings.Theme == ThemeManager.Current) return;
-            _cfg.Settings.Theme = ThemeManager.Current;
+            if (_cfg == null) return;
+            bool follow = ChkFollowSystem.IsChecked == true;
+            string manual = SelectedManualTheme;
+            bool changed = _cfg.Settings.FollowSystemTheme != follow ||
+                           (!follow && _cfg.Settings.Theme != manual);
+            if (!changed) return;
+            _cfg.Settings.FollowSystemTheme = follow;
+            if (!follow) _cfg.Settings.Theme = manual;
             ConfigManager.Save(_cfg);
         }
 
@@ -169,8 +217,8 @@ namespace PathwinderMgt.Views
         {
             if (_builtInRule == null || _cfg == null)
             {
-                MessageBox.Show(this, Loc.T("L_Settings_NoBuiltinRule"), Loc.T("L_Settings_SaveFailed"),
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                QuietMessageBox.Show(this, Loc.T("L_Settings_NoBuiltinRule"), Loc.T("L_Settings_SaveFailed"),
+                    MessageBoxButton.OK, MessageKind.Warning);
                 return false;
             }
 
@@ -255,10 +303,54 @@ namespace PathwinderMgt.Views
 
         private void CancelButton_Click(object sender, RoutedEventArgs e)
         {
-            // 取消：撤销预览阶段的主题与语言切换
-            ThemeManager.Apply(_initialTheme);
+            // 取消：撤销预览阶段的主题（含「跟随系统」状态）与语言切换
+            ThemeManager.ApplyFromSettings(_initialFollowSystem, _initialTheme);
             Loc.Apply(_initialLanguage);
             DialogResult = false;
         }
+
+        // ---------------- 测试案例（隐藏页） ----------------
+
+        private async void BtnTestMove_Click(object sender, RoutedEventArgs e)
+            => await RunBusyDemoAsync(Loc.T("L_Rules_BusyMove"), 4000);
+
+        private async void BtnTestUpdate_Click(object sender, RoutedEventArgs e)
+            => await RunBusyDemoAsync(Loc.T("L_Main_BusyUpdate", "Demo"), 3000);
+
+        /// <summary>预览「更新未完成」弹窗：真实更新失败时出现的就是这个样式与按钮。</summary>
+        private void BtnTestIncomplete_Click(object sender, RoutedEventArgs e)
+        {
+            var dialog = new MessageDialog(
+                Loc.T("L_Main_UpdateIncompleteTitle"),
+                Loc.T("L_Main_UpdateIncompleteBody", 4, Loc.T("L_Main_ReasonSharing")),
+                MessageKind.Warning)
+            { Owner = this };
+            dialog.AddAction(Loc.T("L_Main_Later"), MessageBoxResult.Cancel);
+            dialog.AddAction(Loc.T("L_Main_ViewLog"), MessageBoxResult.No);
+            dialog.AddAction(Loc.T("L_Main_Retry"), MessageBoxResult.Yes, true);
+            dialog.ShowDialog();
+        }
+
+        /// <summary>在设置窗口上覆盖同款等待遮罩，停留指定时间后收起。</summary>
+        private async System.Threading.Tasks.Task RunBusyDemoAsync(string text, int milliseconds)
+        {
+            ShowBusy(text);
+            try
+            {
+                await System.Threading.Tasks.Task.Delay(milliseconds);
+            }
+            finally
+            {
+                HideBusy();
+            }
+        }
+
+        private void ShowBusy(string text)
+        {
+            TxtBusyText.Text = text ?? string.Empty;
+            BusyOverlay.Visibility = Visibility.Visible;
+        }
+
+        private void HideBusy() => BusyOverlay.Visibility = Visibility.Collapsed;
     }
 }

@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using PathwinderMgt.Models;
 
@@ -580,12 +581,14 @@ namespace PathwinderMgt.Services
         {
             if (string.IsNullOrWhiteSpace(r.Name)) return Loc.T("L_Rule_NameRequired");
             if (string.IsNullOrWhiteSpace(r.OriginDirectory)) return Loc.T("L_Rule_OriginRequired", r.Name);
-            if (string.IsNullOrWhiteSpace(r.TargetDirectory)) return Loc.T("L_Rule_TargetRequired", r.Name);
             if (!Path.IsPathRooted(r.OriginDirectory)) return Loc.T("L_Rule_OriginAbsolute", r.Name);
-            if (!Path.IsPathRooted(r.TargetDirectory)) return Loc.T("L_Rule_TargetAbsolute", r.Name);
             if (r.OriginDirectory.TrimEnd('\\').Equals(Path.GetPathRoot(r.OriginDirectory)?.TrimEnd('\\'),
                 StringComparison.OrdinalIgnoreCase))
                 return Loc.T("L_Rule_OriginRoot", r.Name);
+            // 排除规则只校验源目录：不校验目标目录/模式/通配（ini 中不写这些键）
+            if (r.Exclude) return null;
+            if (string.IsNullOrWhiteSpace(r.TargetDirectory)) return Loc.T("L_Rule_TargetRequired", r.Name);
+            if (!Path.IsPathRooted(r.TargetDirectory)) return Loc.T("L_Rule_TargetAbsolute", r.Name);
             if (r.TargetDirectory.TrimEnd('\\').Equals(Path.GetPathRoot(r.TargetDirectory)?.TrimEnd('\\'),
                 StringComparison.OrdinalIgnoreCase))
                 return Loc.T("L_Rule_TargetRoot", r.Name);
@@ -600,7 +603,7 @@ namespace PathwinderMgt.Services
             return null;
         }
 
-        /// <summary>校验同一 INI 内的规则集：名称唯一(大小写敏感)、Origin 不重复、Target 互不嵌套、Target≠任何 Origin。</summary>
+        /// <summary>校验同一 INI 内的规则集：名称唯一(大小写敏感)、Origin 不重复、Target 互不嵌套、Target≠任何 Origin。排除规则只校验源目录。</summary>
         public static string ValidateList(List<Rule> rules)
         {
             var names = new HashSet<string>(StringComparer.Ordinal); // 规则名大小写敏感
@@ -617,6 +620,14 @@ namespace PathwinderMgt.Services
                 if (!origins.Add(r.OriginDirectory.TrimEnd('\\')))
                     return Loc.T("L_Rule_DuplicateOrigin", r.Name);
 
+                // 排除规则：只要求源目录存在，不参与目标目录重复/嵌套校验
+                if (r.Exclude)
+                {
+                    if (!Directory.Exists(r.OriginDirectory))
+                        return Loc.T("L_Rule_OriginMissing", r.Name);
+                    continue;
+                }
+
                 for (int j = 0; j < targets.Count; j++)
                 {
                     if (IsNested(r.TargetDirectory, targets[j]))
@@ -632,6 +643,84 @@ namespace PathwinderMgt.Services
             return null;
         }
 
+        /// <summary>
+        /// 逐字段校验（规则编辑即时提示用）：返回各输入框对应的错误文案，空串表示该字段无错。
+        /// <paramref name="others"/> 为同一规则集里的其它规则（不含当前编辑项）。
+        /// </summary>
+        public static RuleFieldErrors ValidateFields(Rule r, IEnumerable<Rule> others)
+        {
+            var result = new RuleFieldErrors();
+            var rest = others?.ToList() ?? new List<Rule>();
+
+            if (string.IsNullOrWhiteSpace(r.Name))
+                result.Name = Loc.T("L_Rule_NameRequired");
+            else if (rest.Any(o => string.Equals(o.Name?.Trim(), r.Name.Trim(), StringComparison.Ordinal)))
+                result.Name = Loc.T("L_Rule_DuplicateName", r.Name.Trim());
+
+            if (string.IsNullOrWhiteSpace(r.OriginDirectory))
+            {
+                result.Origin = Loc.T("L_Rule_OriginRequired", r.Name);
+            }
+            else if (!Path.IsPathRooted(r.OriginDirectory))
+            {
+                result.Origin = Loc.T("L_Rule_OriginAbsolute", r.Name);
+            }
+            else if (r.OriginDirectory.TrimEnd('\\').Equals(Path.GetPathRoot(r.OriginDirectory)?.TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase))
+            {
+                result.Origin = Loc.T("L_Rule_OriginRoot", r.Name);
+            }
+            else if (!Directory.Exists(r.OriginDirectory))
+            {
+                result.Origin = Loc.T("L_Rule_OriginMissing", r.Name);
+            }
+            else if (rest.Any(o => string.Equals(o.OriginDirectory?.TrimEnd('\\'),
+                r.OriginDirectory.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
+            {
+                result.Origin = Loc.T("L_Rule_DuplicateOrigin", r.Name);
+            }
+
+            // 排除规则不需要目标目录
+            if (r.Exclude) return result;
+
+            if (string.IsNullOrWhiteSpace(r.TargetDirectory))
+            {
+                result.Target = Loc.T("L_Rule_TargetRequired", r.Name);
+                return result;
+            }
+            if (!Path.IsPathRooted(r.TargetDirectory))
+            {
+                result.Target = Loc.T("L_Rule_TargetAbsolute", r.Name);
+                return result;
+            }
+            if (r.TargetDirectory.TrimEnd('\\').Equals(Path.GetPathRoot(r.TargetDirectory)?.TrimEnd('\\'),
+                StringComparison.OrdinalIgnoreCase))
+            {
+                result.Target = Loc.T("L_Rule_TargetRoot", r.Name);
+                return result;
+            }
+            string target = r.TargetDirectory.TrimEnd('\\');
+            foreach (var o in rest)
+            {
+                // 与其它规则的目标目录重复或存在祖先/后代关系（双向检查）
+                if (!string.IsNullOrWhiteSpace(o.TargetDirectory) && !o.Exclude)
+                {
+                    string other = o.TargetDirectory.TrimEnd('\\');
+                    if (IsNested(target, other) || IsNested(other, target))
+                    {
+                        result.Target = Loc.T("L_Rule_NestedTarget", r.Name);
+                        return result;
+                    }
+                }
+                if (string.Equals(o.OriginDirectory?.TrimEnd('\\'), target, StringComparison.OrdinalIgnoreCase))
+                {
+                    result.Target = Loc.T("L_Rule_TargetIsOrigin", r.Name);
+                    return result;
+                }
+            }
+            return result;
+        }
+
         /// <summary>b 是否为 a 本身或 a 的祖先目录（大小写不敏感）。</summary>
         public static bool IsNested(string a, string b)
         {
@@ -640,6 +729,17 @@ namespace PathwinderMgt.Services
             if (a.Equals(b, StringComparison.OrdinalIgnoreCase)) return true;
             return a.StartsWith(b + "\\", StringComparison.OrdinalIgnoreCase);
         }
+    }
+
+    /// <summary>规则编辑的逐字段错误文案（字段为 null/空串表示该字段无错）。</summary>
+    public class RuleFieldErrors
+    {
+        public string Name { get; set; }
+        public string Origin { get; set; }
+        public string Target { get; set; }
+
+        public bool HasError =>
+            !string.IsNullOrEmpty(Name) || !string.IsNullOrEmpty(Origin) || !string.IsNullOrEmpty(Target);
     }
 
     // ===================== Pathwinder.ini（文档 5.2.3）=====================
@@ -651,39 +751,53 @@ namespace PathwinderMgt.Services
         {
             try
             {
-                var sb = new StringBuilder();
-                if (rules != null)
-                {
-                    foreach (var r in rules)
-                    {
-                        // 规则级独立模式（自定义）优先，否则跟随程序级；Simple 省略该行，与上游默认配置兼容
-                        string modeLine = (r.RedirectMode ?? redirectMode) switch
-                        {
-                            ProgramEntry.RedirectModeSimplePro => "RedirectMode = Simple Pro",
-                            ProgramEntry.RedirectModeOverlay => "RedirectMode = Overlay",
-                            _ => null
-                        };
-                        sb.AppendLine($"[FilesystemRule:{Sanitize(r.Name)}]");
-                        sb.AppendLine($"OriginDirectory = {r.OriginDirectory.Trim()}");
-                        sb.AppendLine($"TargetDirectory = {r.TargetDirectory.Trim()}");
-                        if (modeLine != null) sb.AppendLine(modeLine);
-                        if (r.FilePatterns != null)
-                        {
-                            foreach (var p in r.FilePatterns)
-                            {
-                                if (!string.IsNullOrWhiteSpace(p))
-                                    sb.AppendLine($"FilePattern = {p.Trim()}");
-                            }
-                        }
-                        sb.AppendLine();
-                    }
-                }
-                File.WriteAllText(iniPath, sb.ToString());
+                File.WriteAllText(iniPath, Build(rules, redirectMode));
             }
             catch (Exception ex)
             {
+                Log.Error($"写入 ini 失败：{iniPath}：{ex.Message}");
                 throw new PwException(PwCode.IniWrite, ex.Message);
             }
+        }
+
+        /// <summary>生成 ini 文本（写入与实际内容比对/诊断共用同一份生成逻辑）。</summary>
+        public static string Build(List<Rule> rules, string redirectMode)
+        {
+            var sb = new StringBuilder();
+            if (rules != null)
+            {
+                foreach (var r in rules)
+                {
+                    sb.AppendLine($"[FilesystemRule:{Sanitize(r.Name)}]");
+                    sb.AppendLine($"OriginDirectory = {r.OriginDirectory.Trim()}");
+                    // 排除规则：只写源目录与 Exclude = true，不写目标/模式/通配（表示该目录直通、不重定向）
+                    if (r.Exclude)
+                    {
+                        sb.AppendLine("Exclude = true");
+                        sb.AppendLine();
+                        continue;
+                    }
+                    // 规则级独立模式（自定义）优先，否则跟随程序级；Simple 省略该行，与上游默认配置兼容
+                    string modeLine = (r.RedirectMode ?? redirectMode) switch
+                    {
+                        ProgramEntry.RedirectModeSimplePro => "RedirectMode = Simple Pro",
+                        ProgramEntry.RedirectModeOverlay => "RedirectMode = Overlay",
+                        _ => null
+                    };
+                    sb.AppendLine($"TargetDirectory = {r.TargetDirectory.Trim()}");
+                    if (modeLine != null) sb.AppendLine(modeLine);
+                    if (r.FilePatterns != null)
+                    {
+                        foreach (var p in r.FilePatterns)
+                        {
+                            if (!string.IsNullOrWhiteSpace(p))
+                                sb.AppendLine($"FilePattern = {p.Trim()}");
+                        }
+                    }
+                    sb.AppendLine();
+                }
+            }
+            return sb.ToString();
         }
 
         private static readonly char[] InvalidSectionChars = { '[', ']', '\r', '\n' };
@@ -701,6 +815,14 @@ namespace PathwinderMgt.Services
 
     // ===================== 检查更新（GitHub Releases）=====================
 
+    /// <summary>Release 附件（安装包）：下载地址、文件名与字节数。</summary>
+    public sealed class UpdateAsset
+    {
+        public string Name { get; init; }
+        public string Url { get; init; }
+        public long Size { get; init; }
+    }
+
     /// <summary>GitHub 最新 Release 信息；Version 为 null 表示 tag 无法解析成版本号。</summary>
     public sealed class UpdateInfo
     {
@@ -708,6 +830,9 @@ namespace PathwinderMgt.Services
         public string Notes { get; init; }
         public string PageUrl { get; init; }
         public Version Version { get; init; }
+
+        /// <summary>安装包资产（PathwinderManager_*.exe）；该 Release 没有安装包时为 null。</summary>
+        public UpdateAsset Installer { get; init; }
     }
 
     /// <summary>
@@ -750,7 +875,16 @@ namespace PathwinderMgt.Services
                     string pageUrl = root.TryGetProperty("html_url", out var urlNode) && !string.IsNullOrWhiteSpace(urlNode.GetString())
                         ? urlNode.GetString() : ReleasesPageUrl;
                     if (!string.IsNullOrWhiteSpace(tag))
-                        return new UpdateInfo { Tag = tag, Notes = body, PageUrl = pageUrl, Version = ParseVersion(tag) };
+                    {
+                        return new UpdateInfo
+                        {
+                            Tag = tag,
+                            Notes = body,
+                            PageUrl = pageUrl,
+                            Version = ParseVersion(tag),
+                            Installer = ParseInstallerAsset(root)
+                        };
+                    }
                 }
             }
             catch
@@ -789,6 +923,117 @@ namespace PathwinderMgt.Services
             int minor = int.Parse(m.Groups[2].Value);
             int build = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
             return new Version(major, minor, build);
+        }
+
+        /// <summary>
+        /// 从 Release 的 assets 里挑出安装包（PathwinderManager_*.exe）。
+        /// 没有安装包资产时返回 null，调用方回退为打开下载页。
+        /// </summary>
+        private static UpdateAsset ParseInstallerAsset(JsonElement root)
+        {
+            if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+                return null;
+
+            foreach (var asset in assets.EnumerateArray())
+            {
+                string name = asset.TryGetProperty("name", out var nameNode) ? nameNode.GetString() : null;
+                string url = asset.TryGetProperty("browser_download_url", out var urlNode) ? urlNode.GetString() : null;
+                if (!IsInstallerName(name) || string.IsNullOrWhiteSpace(url)) continue;
+
+                long size = asset.TryGetProperty("size", out var sizeNode) && sizeNode.TryGetInt64(out long value)
+                    ? value : 0;
+                return new UpdateAsset { Name = name, Url = url, Size = size };
+            }
+            return null;
+        }
+
+        /// <summary>安装包资产名判定：PathwinderManager_ 前缀 + .exe 后缀（大小写不敏感）。</summary>
+        private static bool IsInstallerName(string name) =>
+            !string.IsNullOrWhiteSpace(name) &&
+            name.StartsWith("PathwinderManager_", StringComparison.OrdinalIgnoreCase) &&
+            name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // ===================== 更新包下载（I5）=====================
+
+    /// <summary>
+    /// 后台下载安装包到 %TEMP%\PathwinderManager\update\：支持进度回调与取消，
+    /// 下载完成后校验文件非空。文件名带版本号，不会覆盖正在使用的旧安装包。
+    /// </summary>
+    public static class UpdateDownloader
+    {
+        /// <summary>安装包缓存目录（每次按版本文件名区分）。</summary>
+        public static string UpdateDir => Path.Combine(Path.GetTempPath(), "PathwinderManager", "update");
+
+        /// <summary>
+        /// 下载安装包并返回本地完整路径。同名文件已存在且非空时直接复用（当作上次已下载完成）。
+        /// 取消或失败时抛出异常，半成品 .part 会被清理。
+        /// </summary>
+        public static async Task<string> DownloadAsync(UpdateAsset asset, IProgress<double> progress,
+                                                      CancellationToken token)
+        {
+            if (asset == null || string.IsNullOrWhiteSpace(asset.Url))
+                throw new InvalidOperationException("缺少安装包下载地址");
+
+            Directory.CreateDirectory(UpdateDir);
+            string fileName = SanitizeFileName(asset.Name);
+            if (string.IsNullOrWhiteSpace(fileName)) fileName = "PathwinderManager_update.exe";
+            string path = Path.Combine(UpdateDir, fileName);
+
+            var existing = new FileInfo(path);
+            if (existing.Exists && existing.Length > 0) return path;
+
+            string part = path + ".part";
+            try
+            {
+                using var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+                http.DefaultRequestHeaders.UserAgent.ParseAdd("PathwinderMgt");
+
+                using var response = await http.GetAsync(asset.Url, HttpCompletionOption.ResponseHeadersRead, token);
+                response.EnsureSuccessStatusCode();
+
+                long total = response.Content.Headers.ContentLength is long length && length > 0
+                    ? length : asset.Size;
+
+                using (var source = await response.Content.ReadAsStreamAsync(token))
+                using (var target = new FileStream(part, FileMode.Create, FileAccess.Write, FileShare.None,
+                           81920, true))
+                {
+                    var buffer = new byte[81920];
+                    long received = 0;
+                    int read;
+                    while ((read = await source.ReadAsync(buffer.AsMemory(), token)) > 0)
+                    {
+                        await target.WriteAsync(buffer.AsMemory(0, read), token);
+                        received += read;
+                        if (total > 0) progress?.Report(Math.Min(100.0, received * 100.0 / total));
+                    }
+                }
+
+                var downloaded = new FileInfo(part);
+                if (!downloaded.Exists || downloaded.Length <= 0)
+                    throw new IOException("安装包为空（0 字节）");
+
+                File.Move(part, path, true);
+                progress?.Report(100.0);
+                return path;
+            }
+            catch
+            {
+                // 取消或网络错误：清掉半成品，避免下次被当成已下载
+                try { if (File.Exists(part)) File.Delete(part); } catch { }
+                throw;
+            }
+        }
+
+        /// <summary>去掉文件名中的非法字符，防止资产名带路径分隔符时写到目录外。</summary>
+        private static string SanitizeFileName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var sb = new StringBuilder(name.Length);
+            foreach (char c in Path.GetFileName(name.Trim()))
+                sb.Append(Array.IndexOf(Path.GetInvalidFileNameChars(), c) >= 0 ? '_' : c);
+            return sb.ToString();
         }
     }
 

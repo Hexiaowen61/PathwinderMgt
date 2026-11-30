@@ -97,6 +97,7 @@ namespace PathwinderMgt.Services
             {
                 // PW010：损坏文件备份为 config.json.bak，从头开始
                 try { File.Copy(AppPaths.ConfigPath, AppPaths.ConfigPath + ".bak", true); } catch { }
+                Log.Error("读取 config.json 失败，已按空配置启动：" + ex);
                 warnings.Add($"{ErrorMessages.Text(PwCode.ConfigCorrupted)}（{ex.Message}）");
                 var fresh = new AppConfig();
                 Normalize(fresh, warnings);
@@ -104,6 +105,7 @@ namespace PathwinderMgt.Services
             }
 
             Normalize(cfg, warnings);
+            Log.Info($"配置加载完成：{cfg.Programs.Count} 个程序，全局规则 {cfg.GlobalRules.Count} 条");
             return cfg;
         }
 
@@ -273,20 +275,27 @@ namespace PathwinderMgt.Services
             return target;
         }
 
-        /// <summary>计算（不创建）默认目标路径：管理器目录\data\&lt;程序名&gt;\&lt;规则名&gt;。</summary>
-        internal static string ComputeDefaultTargetDir(string displayName, string id, string ruleName)
+        /// <summary>程序数据根目录：管理器目录\data\&lt;程序名&gt;（程序名含非法字符时回退为 id）。</summary>
+        internal static string ProgramDataDir(string displayName, string id)
         {
             string safe = string.Concat((displayName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
             if (safe.Length == 0) safe = id;
+            return Path.Combine(AppPaths.AppDir, "data", safe);
+        }
+
+        /// <summary>计算（不创建）默认目标路径：管理器目录\data\&lt;程序名&gt;\&lt;规则名&gt;。</summary>
+        internal static string ComputeDefaultTargetDir(string displayName, string id, string ruleName)
+        {
             string safeRule = string.Concat((ruleName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
             if (safeRule.Length == 0) safeRule = "Users";
-            return Path.Combine(AppPaths.AppDir, "data", safe, safeRule);
+            return Path.Combine(ProgramDataDir(displayName, id), safeRule);
         }
 
         /// <summary>临时文件 + 原子替换（文档第 7 节并发保护）。</summary>
         public static void Save(AppConfig cfg)
         {
             Normalize(cfg);
+            Log.Info($"保存配置：{cfg.Programs.Count} 个程序");
             string json = JsonSerializer.Serialize(cfg, JsonOpts.Default);
             string tmp = AppPaths.ConfigPath + ".tmp";
             File.WriteAllText(tmp, json);
@@ -555,15 +564,24 @@ namespace PathwinderMgt.Services
             return Path.Combine(AppPaths.WorkDir(p.Id), $"Hookshot.{suffix}.exe");
         }
 
+        /// <summary>最近一次 Prepare 中未能替换的内核文件数量（0 表示全部替换成功）。</summary>
+        public static int LastPendingCount { get; private set; }
+
+        /// <summary>最近一次硬链接替换失败的系统错误信息；成功时为 null。</summary>
+        public static string LastReplaceFailure { get; private set; }
+
         /// <summary>
         /// 准备工作区：按文件增量维护，不再“删掉整个目录再重建”。
         /// 运行中的程序会锁住工作区里的 Hookshot.64.dll / Pathwinder.HookModule.64.dll，
         /// 整目录删除会删一半就失败，留下没有 Hookshot.64.exe 的半截目录，快捷方式随即断链（界面显示“未受管”）。
         /// 因此：缺失的文件补硬链接；指向过期 payload 的文件尽力替换，被锁定的保留旧版并记入返回值，
         /// 由下次启动（程序已退出）自动替换。INI 每次按配置重写，保证 ini 与 config.json 始终一致。
+        /// 排除规则（Exclude=true）只写直通节，不创建目标目录、不参与硬链接。
         /// </summary>
         public static List<string> Prepare(ProgramEntry p, List<Rule> effectiveRules)
         {
+            LastPendingCount = 0;
+            LastReplaceFailure = null;
             string dir = AppPaths.WorkDir(p.Id);
             Directory.CreateDirectory(dir);
 
@@ -577,18 +595,50 @@ namespace PathwinderMgt.Services
 
                 bool exists = File.Exists(link);
                 if (exists && HardLinkHelper.IsLinkedTo(link, source)) continue; // 已指向最新真身
-                if (exists)
-                {
-                    try { File.Delete(link); }
-                    catch { pending.Add(file); continue; } // 被运行中的程序加载，保留旧文件
-                }
-                try { HardLinkHelper.Create(source, link); }
-                catch { pending.Add(file); }
+
+                // 先建临时硬链接再原子改名覆盖：不删除旧文件，避免“删掉后创建失败”的空窗
+                if (ReplaceWithHardLink(source, link)) continue;
+
+                // 旧文件被运行中的程序映射、或被杀软/索引临时占用：保留旧版，下次启动自动替换
+                pending.Add(file);
             }
 
             IniWriter.Write(Path.Combine(dir, "Pathwinder.ini"), effectiveRules, p.RedirectMode);
             WriteHookshotIni(dir, p.HookshotLogEnabled);
+            LastPendingCount = pending.Count;
             return pending;
+        }
+        /// <summary>
+        /// 把工作区里的内核文件换成指向 payload 的硬链接。
+        /// 先建临时硬链接（xxx.new），再用覆盖式改名原子替换，全程不删除旧文件，
+        /// 因此“旧文件被程序映射导致改名失败”时旧版仍然完整可用。
+        /// 退避重试：立即、300ms、300ms，最后再等 1 秒重试一次（应对杀软/索引的短时占用）；
+        /// 仍失败则写日志说明具体原因，由下次启动（程序已退出）自动替换。
+        /// </summary>
+        private static bool ReplaceWithHardLink(string source, string link)
+        {
+            string temp = link + ".new";
+            string reason = "";
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                int wait = attempt switch { 0 => 0, 1 => 300, 2 => 300, _ => 1000 };
+                if (wait > 0) System.Threading.Thread.Sleep(wait);
+                try
+                {
+                    if (File.Exists(temp)) File.Delete(temp); // 清理上次失败留下的残留
+                    HardLinkHelper.Create(source, temp);
+                    File.Move(temp, link, true); // 目标存在时原子替换，不存在时直接改名
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    reason = ex.Message;
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                }
+            }
+            Log.Warn($"工作区内核文件未能替换（旧版保留，程序退出后下次启动重试）：{link}：{reason}");
+            LastReplaceFailure = reason;
+            return false;
         }
 
         /// <summary>校验工作区硬链接与 payload 真身是否一致，不一致则增量修复。返回是否发生了重建。</summary>
@@ -660,6 +710,7 @@ namespace PathwinderMgt.Services
             }
             catch (Exception ex)
             {
+                Log.Error($"写入 Hookshot.ini 失败：{workDir}：{ex.Message}");
                 throw new PwException(PwCode.IniWrite, "Hookshot.ini：" + ex.Message);
             }
         }
@@ -1049,6 +1100,12 @@ namespace PathwinderMgt.Services
             foreach (var r in rules)
             {
                 var copy = r.Clone();
+                // 排除规则没有目标目录，不参与目标路径编号与预创建
+                if (copy.Exclude)
+                {
+                    list.Add(copy);
+                    continue;
+                }
                 string target = copy.TargetDirectory;
                 if (!string.IsNullOrWhiteSpace(target))
                 {
@@ -1190,6 +1247,7 @@ namespace PathwinderMgt.Services
             AddPrefixToShortcut(p);
 
             Log.Info($"已添加指令：{p.DisplayName}（{p.Id}，{p.Architecture}）");
+            PathwinderMgt.Services.Log.Info($"添加/更新指令：{p.DisplayName}（{p.Id}，{p.Architecture}）");
         }
 
         /// <summary>一键移除指令（文档 5.1.3）。</summary>
@@ -1241,6 +1299,7 @@ namespace PathwinderMgt.Services
             DeleteWorkspaceSafe(p.Id);
 
             Log.Info($"已移除指令：{p.DisplayName}（{p.Id}）");
+            PathwinderMgt.Services.Log.Info($"移除指令：{p.DisplayName}（{p.Id}）");
         }
 
         /// <summary>删除程序记录（详情页"删除"）：拷贝记录直接删除落点快捷方式，普通记录受管时先恢复快捷方式；同步删除管理器目录内的规则目标目录。</summary>
@@ -1397,8 +1456,20 @@ namespace PathwinderMgt.Services
 
         private void TryCreateAuthFile(ProgramEntry p)
         {
+            EnsureAuthMarkers(p);
+            SyncChildProcessAuth();
+        }
+
+        /// <summary>
+        /// 为指定程序补 Hookshot 授权标记（exe 级 / 目录级 + 安装目录子目录），失败只告警。
+        /// 添加指令与启动静默扫描（<see cref="ScanManagedAuthMarkers"/>）共用。
+        /// </summary>
+        private void EnsureAuthMarkers(ProgramEntry p)
+        {
+            if (string.IsNullOrEmpty(p?.OriginalTarget)) return;
             // exe 级授权：<exe名>.hookshot；目录级授权：.hookshot（覆盖同目录所有 exe 及其同层启动的子进程）
             string exeDir = Path.GetDirectoryName(p.OriginalTarget);
+            if (string.IsNullOrEmpty(exeDir)) return;
             foreach (string authFile in new[] { p.OriginalTarget + ".hookshot", Path.Combine(exeDir, ".hookshot") })
             {
                 try
@@ -1415,13 +1486,51 @@ namespace PathwinderMgt.Services
             // 百度网盘的 module\BrowserEngine）。Hookshot 要求子进程 exe 所在目录也有 .hookshot
             // 才会注入；缺失时子进程不受重定向影响，数据会写回原路径（表现为“明明重定向了还是创建了”）。
             TryAuthorizeChildDirectories(exeDir);
+        }
 
-            // 基于历史 Hookshot 日志，为上轮运行中被拒的子进程补授权（补后下次启动生效），并清理桌面日志
+        /// <summary>基于历史 Hookshot 日志，为上轮运行中被拒的子进程补授权（补后下次启动生效）。</summary>
+        private void SyncChildProcessAuth()
+        {
             var sync = ChildProcessAuth.SyncAll(_cfg.Programs, Log);
             if (sync.Added > 0)
                 Log.Info($"已为 {sync.Added} 个子进程补 Hookshot 授权，下次经快捷方式启动时生效");
             if (sync.Failed.Count > 0)
                 Log.Warn($"以下子进程目录受保护，授权文件需手动创建：{string.Join("、", sync.Failed)}");
+        }
+
+        /// <summary>
+        /// 启动后的静默授权标记扫描（T6）：只对已受管、未标记“不管理”的程序补 .hookshot。
+        /// 失败（无权限等）只记日志，不弹窗、不影响启动。
+        /// </summary>
+        public void ScanManagedAuthMarkers()
+        {
+            int scanned = 0;
+            foreach (var p in _cfg.Programs.ToList())
+            {
+                try
+                {
+                    if (p.Excluded || string.IsNullOrEmpty(p.OriginalShortcut) || !File.Exists(p.OriginalShortcut))
+                        continue;
+                    if (!ShortcutManager.IsManaged(p.OriginalShortcut, AppPaths.RuntimeRoot, out string id) ||
+                        !string.Equals(id, p.Id, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    EnsureAuthMarkers(p);
+                    scanned++;
+                }
+                catch (Exception ex)
+                {
+                    PathwinderMgt.Services.Log.Warn($"启动扫描 .hookshot 标记失败（{p.DisplayName}）：{ex.Message}");
+                }
+            }
+            try
+            {
+                SyncChildProcessAuth();
+            }
+            catch (Exception ex)
+            {
+                PathwinderMgt.Services.Log.Warn($"启动扫描子进程授权失败：{ex.Message}");
+            }
+            PathwinderMgt.Services.Log.Info($"启动 .hookshot 扫描完成：已受管程序 {scanned} 个");
         }
 
         /// <summary>

@@ -23,6 +23,12 @@
     <SolidColorBrush x:Key="AccentHover" Color="#1D4ED8"/>
     <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
 
+    <!-- 代码/指令内容块：与页面形成对比的深色块，标签用浅蓝强调，随主题切换 -->
+    <SolidColorBrush x:Key="CodeBg" Color="#0F172A"/>
+    <SolidColorBrush x:Key="CodeFg" Color="#E6EAF2"/>
+    <SolidColorBrush x:Key="CodeAccent" Color="#7DD3FC"/>
+    <SolidColorBrush x:Key="CodeBorder" Color="#1E293B"/>
+
     <SolidColorBrush x:Key="Danger" Color="#DC2626"/>
     <SolidColorBrush x:Key="DangerHover" Color="#B91C1C"/>
     <SolidColorBrush x:Key="DangerBorder" Color="#FCA5A5"/>

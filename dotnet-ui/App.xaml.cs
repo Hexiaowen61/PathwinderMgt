@@ -9,6 +9,7 @@ using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using PathwinderMgt.Services;
+using PathwinderMgt.Views;
 
 namespace PathwinderMgt
 {
@@ -138,25 +139,29 @@ namespace PathwinderMgt
                         .Error("启动初始化致命异常：" + ex);
                 }
                 catch { }
-                MessageBox.Show("管理器启动失败：" + ex.Message +
+                QuietMessageBox.Show("管理器启动失败：" + ex.Message +
                                 "\n\n详细信息已写入 logs\\manager.log。程序将退出。",
-                    Loc.T("L_App_Name"), MessageBoxButton.OK, MessageBoxImage.Error);
+                    Loc.T("L_App_Name"), MessageBoxButton.OK, MessageKind.Error);
                 Shutdown(0);
                 return;
             }
 
             if (Bootstrap.PermissionFatal)
             {
-                MessageBox.Show(ErrorMessages.Text(PwCode.NoPermission), Loc.T("L_App_Name"),
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                QuietMessageBox.Show(ErrorMessages.Text(PwCode.NoPermission), Loc.T("L_App_Name"),
+                    MessageBoxButton.OK, MessageKind.Error);
                 try { _mutex.ReleaseMutex(); } catch { }
                 Shutdown(0);
                 return;
             }
 
             // 应用已保存的主题：必须在主窗口创建前生效（StartupUri 在 OnStartup 之后加载），
-            // 否则窗口会先以浅色渲染再跳到深色
-            ThemeManager.Apply(Bootstrap?.Config?.Settings?.Theme);
+            // 否则窗口会先以浅色渲染再跳到深色。跟随系统时取系统当前配色，避免黑/白闪屏。
+            var settings = Bootstrap?.Config?.Settings;
+            ThemeManager.ApplyFromSettings(settings?.FollowSystemTheme ?? true, settings?.Theme);
+
+            // 跟随系统时，系统切换浅色/深色要即时跟随（OnExit 中取消订阅）
+            ThemeManager.StartWatchingSystemTheme();
 
             // 应用已保存的界面语言：同样要在主窗口创建前生效
             Loc.Apply(Bootstrap?.Config?.Settings?.Language);
@@ -166,6 +171,13 @@ namespace PathwinderMgt
                 new RoutedEventHandler((sender, _) => ThemeManager.ApplyTitleBar(sender as Window)));
 
             base.OnStartup(e);
+        }
+
+        protected override void OnExit(ExitEventArgs e)
+        {
+            // 退出时取消系统主题监听，避免静态事件继续持有回调
+            ThemeManager.StopWatchingSystemTheme();
+            base.OnExit(e);
         }
 
         private const string VcRedistX64Url = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
@@ -186,9 +198,9 @@ namespace PathwinderMgt
             if (missing.Count == 0) return;
 
             string archText = string.Join(Loc.IsEnglish ? " and " : " 和 ", missing);
-            var choice = MessageBox.Show(
+            var choice = QuietMessageBox.Show(
                 Loc.T("L_App_NeedRuntimeMsg", archText),
-                Loc.T("L_App_NeedRuntimeTitle"), MessageBoxButton.YesNoCancel, MessageBoxImage.Warning);
+                Loc.T("L_App_NeedRuntimeTitle"), MessageBoxButton.YesNoCancel, MessageKind.Warning);
 
             if (choice == MessageBoxResult.No)
             {
@@ -268,8 +280,8 @@ namespace PathwinderMgt
                     {
                         // 没有新进程接手，重新持有互斥量，避免出现两个管理器窗口
                         TryReacquireMutex();
-                        MessageBox.Show(Loc.T("L_App_UacOff"),
-                            Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                        QuietMessageBox.Show(Loc.T("L_App_UacOff"),
+                            Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageKind.Warning);
                         return;
                     }
                 }
@@ -286,8 +298,8 @@ namespace PathwinderMgt
             {
                 // 提权被取消或启动失败：当前实例仍在运行，需重新持有互斥量
                 TryReacquireMutex();
-                MessageBox.Show(Loc.T("L_App_ElevateFailed", ex.Message),
-                    Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                QuietMessageBox.Show(Loc.T("L_App_ElevateFailed", ex.Message),
+                    Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageKind.Warning);
             }
         }
 
@@ -374,8 +386,8 @@ namespace PathwinderMgt
             catch (Exception ex)
             {
                 TryReacquireMutex();
-                MessageBox.Show(Loc.T("L_App_StandardFailed", ex.Message),
-                    Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                QuietMessageBox.Show(Loc.T("L_App_StandardFailed", ex.Message),
+                    Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageKind.Warning);
             }
         }
 
@@ -561,9 +573,9 @@ namespace PathwinderMgt
         /// </summary>
         public static bool AskRestartElevated()
         {
-            var choice = MessageBox.Show(
+            var choice = QuietMessageBox.Show(
                 Loc.T("L_App_NeedAdminMsg"),
-                Loc.T("L_App_NeedAdminTitle"), MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                Loc.T("L_App_NeedAdminTitle"), MessageBoxButton.YesNo, MessageKind.Warning);
             if (choice != MessageBoxResult.Yes) return false;
             RestartElevated();
             return true;
@@ -578,8 +590,8 @@ namespace PathwinderMgt
             }
             catch { /* 日志失败不再弹窗递归 */ }
 
-            MessageBox.Show(Loc.T("L_App_Unexpected", e.Exception.Message),
-                Loc.T("L_App_Name"), MessageBoxButton.OK, MessageBoxImage.Error);
+            QuietMessageBox.Show(Loc.T("L_App_Unexpected", e.Exception.Message),
+                Loc.T("L_App_Name"), MessageBoxButton.OK, MessageKind.Error);
             e.Handled = true;
         }
 

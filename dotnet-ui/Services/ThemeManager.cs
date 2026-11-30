@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using Microsoft.Win32;
 
 namespace PathwinderMgt.Services
 {
@@ -10,6 +11,7 @@ namespace PathwinderMgt.Services
     /// 浅色 / 深色主题切换：主题字典位于 Themes\Light.xaml 与 Themes\Dark.xaml，
     /// 两个文件的键名完全一致，切换时整体替换 Application.Resources 中的主题字典。
     /// 界面里所有颜色都必须通过 {DynamicResource 键名} 引用，才能即时生效。
+    /// 「跟随系统」时按 Windows 的浅色/深色设置取色，并监听系统主题变化即时切换。
     /// </summary>
     public static class ThemeManager
     {
@@ -19,6 +21,9 @@ namespace PathwinderMgt.Services
         /// <summary>当前生效的主题（默认浅色）。</summary>
         public static string Current { get; private set; } = Light;
 
+        /// <summary>当前是否处于「跟随系统」状态（用户在设置里选浅色/深色后为 false）。</summary>
+        public static bool FollowingSystem { get; private set; }
+
         /// <summary>主题切换后触发：供自绘颜色的界面（如主列表状态标签）重新取色。</summary>
         public static event Action ThemeChanged;
 
@@ -27,6 +32,85 @@ namespace PathwinderMgt.Services
             string.Equals(theme, Dark, StringComparison.OrdinalIgnoreCase) ? Dark : Light;
 
         public static bool IsDark => Current == Dark;
+
+        /// <summary>系统主题注册表位置：AppsUseLightTheme = 1 浅色 / 0 深色（HKCU 个性化设置）。</summary>
+        private const string PersonalizeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+        /// <summary>读取系统当前主题；读取失败（旧系统/无该键）按浅色处理。</summary>
+        public static string DetectSystemTheme()
+        {
+            try
+            {
+                object value = Registry.GetValue(
+                    @"HKEY_CURRENT_USER\" + PersonalizeKey, "AppsUseLightTheme", null);
+                if (value is int i) return i == 0 ? Dark : Light;
+            }
+            catch
+            {
+                // 注册表不可读：按浅色处理，不影响手动切换
+            }
+            return Light;
+        }
+
+        /// <summary>
+        /// 按设置应用主题：跟随系统时取系统当前主题，否则用手动选择值。
+        /// 启动（窗口创建前）与设置页即时预览都走这里，保证「跟随」状态与配色一致。
+        /// </summary>
+        public static void ApplyFromSettings(bool followSystem, string theme)
+        {
+            FollowingSystem = followSystem;
+            Apply(followSystem ? DetectSystemTheme() : theme);
+        }
+
+        private static bool _watchingSystemTheme;
+
+        /// <summary>
+        /// 开始监听系统主题变化（只订阅一次，重复调用无副作用）。
+        /// SystemEvents 依赖消息泵，个别环境下订阅会抛异常，此时忽略即可。
+        /// </summary>
+        public static void StartWatchingSystemTheme()
+        {
+            if (_watchingSystemTheme) return;
+            try
+            {
+                SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+                _watchingSystemTheme = true;
+            }
+            catch
+            {
+                // 无法订阅时仅失去「系统切换即时跟随」能力，不影响其余功能
+            }
+        }
+
+        /// <summary>取消监听（应用退出时调用，避免静态事件持有回调造成泄漏）。</summary>
+        public static void StopWatchingSystemTheme()
+        {
+            if (!_watchingSystemTheme) return;
+            try { SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged; } catch { }
+            _watchingSystemTheme = false;
+        }
+
+        /// <summary>系统偏好变化：仅在「跟随系统」时按新主题刷新，其他偏好变化直接忽略。</summary>
+        private static void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (!FollowingSystem) return;
+            // 主题切换在系统里以 General / VisualStyle / Color 上报，其余类别与本程序无关
+            if (e.Category != UserPreferenceCategory.General &&
+                e.Category != UserPreferenceCategory.VisualStyle &&
+                e.Category != UserPreferenceCategory.Color) return;
+
+            var app = Application.Current;
+            if (app == null) return;
+
+            // 该事件在系统广播线程上触发：切回 UI 线程再替换资源字典
+            app.Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!FollowingSystem) return;
+                string systemTheme = DetectSystemTheme();
+                if (systemTheme == Current) return;
+                Apply(systemTheme);
+            }));
+        }
 
         /// <summary>应用主题（可重复调用）。只替换主题字典，其余资源保持不变。</summary>
         public static void Apply(string theme)

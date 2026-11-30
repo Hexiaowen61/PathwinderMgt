@@ -26,6 +26,13 @@ namespace PathwinderMgt.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string RedirectMode { get; set; }
 
+        /// <summary>
+        /// 排除规则（直通例外）：ini 中只写 OriginDirectory 与 Exclude = true，不做重定向。
+        /// 用于把输入法数据等第三方目录从父规则中排除（不写 TargetDirectory / RedirectMode / FilePattern）。
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Exclude { get; set; }
+
         public Rule Clone() => new()
         {
             Name = Name,
@@ -33,7 +40,8 @@ namespace PathwinderMgt.Models
             TargetDirectory = TargetDirectory,
             FilePatterns = new List<string>(FilePatterns),
             BuiltIn = BuiltIn,
-            RedirectMode = RedirectMode
+            RedirectMode = RedirectMode,
+            Exclude = Exclude
         };
     }
 
@@ -94,8 +102,14 @@ namespace PathwinderMgt.Models
         /// <summary>启动时不再提示缺少 VC++ 运行库（可在设置窗口重新开启）。</summary>
         public bool SuppressVcRuntimePrompt { get; set; }
 
-        /// <summary>界面主题：Light（浅色，默认）/ Dark（深色）。</summary>
+        /// <summary>首次使用引导已完成（含用户主动跳过）：为 false 时主窗口启动自动弹出一次引导。</summary>
+        public bool FirstRunCompleted { get; set; }
+
+        /// <summary>界面主题：Light（浅色，默认）/ Dark（深色）。跟随系统时不写入手动选择，保留上次手动值。</summary>
         public string Theme { get; set; } = "Light";
+
+        /// <summary>跟随系统主题（默认开启）：按系统浅色/深色设置取色，系统切换时立即跟随。</summary>
+        public bool FollowSystemTheme { get; set; } = true;
 
         /// <summary>界面语言：zh-CN（简体中文，默认）/ en-US（English）。</summary>
         public string Language { get; set; } = "zh-CN";

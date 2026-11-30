@@ -1,0 +1,136 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Reflection;
+using System.Text;
+
+namespace PathwinderMgt.Services
+{
+    /// <summary>
+    /// 管理器本地滚动日志：%LOCALAPPDATA%\PathwinderManager\logs\manager-yyyyMMdd.log，保留最近 7 天。
+    /// 与 FileLogger（安装目录 logs\manager.log）并存：这里按天分文件，便于随诊断包一起导出。
+    /// 线程安全；写入失败静默（日志不能影响主流程）。
+    /// </summary>
+    public static class Log
+    {
+        /// <summary>日志保留天数。</summary>
+        private const int RetainDays = 7;
+
+        private static readonly object Sync = new();
+        private static readonly string DirPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "PathwinderManager", "logs");
+
+        /// <summary>上次清理过期日志的日期（每天最多扫一次目录）。</summary>
+        private static DateTime _lastPruneDate = DateTime.MinValue;
+
+        public static string Dir => DirPath;
+
+        /// <summary>当天日志文件路径。</summary>
+        public static string CurrentFile => Path.Combine(DirPath, $"manager-{DateTime.Now:yyyyMMdd}.log");
+
+        public static void Info(string message) => Write("INFO", message);
+        public static void Warn(string message) => Write("WARN", message);
+        public static void Error(string message) => Write("ERROR", message);
+
+        private static void Write(string level, string message)
+        {
+            lock (Sync)
+            {
+                try
+                {
+                    Directory.CreateDirectory(DirPath);
+                    PruneOldFiles();
+                    File.AppendAllText(CurrentFile,
+                        $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] [{level}] {message}{Environment.NewLine}");
+                }
+                catch
+                {
+                    // 日志写入失败不影响功能
+                }
+            }
+        }
+
+        /// <summary>删除超过保留天数的日志（每天只扫一次目录）。</summary>
+        private static void PruneOldFiles()
+        {
+            if (_lastPruneDate.Date == DateTime.Today) return;
+            _lastPruneDate = DateTime.Today;
+            DateTime deadline = DateTime.Today.AddDays(-RetainDays);
+            try
+            {
+                foreach (string file in Directory.GetFiles(DirPath, "manager-*.log"))
+                {
+                    try
+                    {
+                        if (File.GetLastWriteTime(file) < deadline) File.Delete(file);
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+    }
+
+    /// <summary>
+    /// 导出诊断包：本地日志 + 安装目录日志 + config.json + 版本信息，打包成一个 zip 供用户反馈问题。
+    /// config.json 内没有敏感字段（路径、显示名、规则），无需脱敏。
+    /// </summary>
+    public static class DiagnosticPackage
+    {
+        public static void Export(string zipPath)
+        {
+            string staging = Path.Combine(Path.GetTempPath(), "PathwinderDiag-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(staging);
+            try
+            {
+                CopyDirectory(Log.Dir, Path.Combine(staging, "logs"));
+                CopyDirectory(AppPaths.LogDir, Path.Combine(staging, "install-logs"));
+                if (File.Exists(AppPaths.ConfigPath))
+                    File.Copy(AppPaths.ConfigPath, Path.Combine(staging, "config.json"), true);
+                File.WriteAllText(Path.Combine(staging, "version.txt"), BuildVersionText(), Encoding.UTF8);
+
+                if (File.Exists(zipPath)) File.Delete(zipPath);
+                ZipFile.CreateFromDirectory(staging, zipPath);
+            }
+            finally
+            {
+                try { Directory.Delete(staging, true); } catch { }
+            }
+        }
+
+        /// <summary>版本与环境信息（便于判断问题是否与内核版本相关）。</summary>
+        private static string BuildVersionText()
+        {
+            var sb = new StringBuilder();
+            var ver = Assembly.GetExecutingAssembly().GetName().Version;
+            sb.AppendLine($"Manager: {(ver == null ? "unknown" : $"{ver.Major}.{ver.Minor}.{ver.Build}")}");
+            var payload = PayloadManager.ReadVersion();
+            sb.AppendLine($"Payload Hookshot: {payload?.Hookshot ?? "unknown"}");
+            sb.AppendLine($"Payload Pathwinder: {payload?.Pathwinder ?? "unknown"}");
+            sb.AppendLine($"OS: {Environment.OSVersion}");
+            sb.AppendLine($"OSArchitecture: {Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE")}");
+            sb.AppendLine($"Language: {Loc.Current}");
+            sb.AppendLine($"Theme: {(ThemeManager.IsDark ? "Dark" : "Light")}");
+            sb.AppendLine($"ExportedAt: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+            return sb.ToString();
+        }
+
+        private static void CopyDirectory(string source, string target)
+        {
+            if (!Directory.Exists(source)) return;
+            try { Directory.CreateDirectory(target); } catch { return; }
+            try
+            {
+                foreach (string file in Directory.GetFiles(source))
+                {
+                    try { File.Copy(file, Path.Combine(target, Path.GetFileName(file)), true); } catch { }
+                }
+            }
+            catch
+            {
+                // 目录不可读时跳过，诊断包其余内容照常导出
+            }
+        }
+    }
+}

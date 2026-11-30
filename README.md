@@ -33,6 +33,22 @@ Pathwinder 的文件重定向能力 + 图形化管理界面。让指定程序在
 - **分层覆盖**（游戏 Mod、资源补丁等，本来就是要把源目录和补丁目录的内容合并呈现）→ 用 **Overlay**，这是它的设计场景，无需任何修改。
 - **要严格复现上游行为**（排查兼容性问题、确认回退是否影响某程序）→ 切到 **Simple**，行为与上游完全一致。
 
+### 排除目录（Exclude，直通例外）
+
+把 `C:\Users`、`C:\ProgramData` 这类大目录整体重定向后，运行在该进程里的第三方组件（输入法、Shell 扩展等）会被连带重定向。为此支持在重定向规则内部"挖"出一个不重定向的子目录：只写源目录，并加 `Exclude = true`（此时不需要 `TargetDirectory`）。
+
+```ini
+[FilesystemRule:排除QQ拼音]
+OriginDirectory = C:\Users\39313\AppData\Roaming\Tencent\QQPinyin
+Exclude = true
+```
+
+- 匹配仍按最长前缀：**子级排除优先于父级重定向**；排除目录自身及其所有后代一律直接放行（不重定向、不拦截）。
+- `Exclude` 接受 `true`/`1`/`yes`/`on`（大小写不敏感）；省略或写 `false` 时行为与普通规则完全一致。
+- 排除规则下 `TargetDirectory`、`FilePattern`、`RedirectMode` 全部被忽略。
+- 同一个 `OriginDirectory` 不能同时存在排除规则与普通规则，也不能有两条排除规则（会报错拒绝加载）。
+- 已排除的子目录不会出现在父规则重定向后的目录列表里（它按原样直接访问）。
+
 ### 桌面 UI（dotnet-ui 分支）
 
 原版使用方式是"手工逐个配置"：每个程序都要单独写 INI、把核心 DLL 复制到 Hookshot 目录、改命令行参数；程序一多就无法维护。UI 把这套流程全部图形化：

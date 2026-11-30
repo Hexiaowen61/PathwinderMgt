@@ -1,6 +1,7 @@
 <UserControl x:Class="PathwinderMgt.Views.RulesPanel"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             UseLayoutRounding="True" SnapsToDevicePixels="True"
              FontFamily="Microsoft YaHei" FontSize="13">
     <Grid Background="{DynamicResource Surface}">
         <Grid.RowDefinitions>
@@ -9,11 +10,23 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- 工具栏 -->
+        <!-- 工具栏：新建规则 + 模板选择（模板只填充输入框，不直接保存） + 删除 -->
         <Border Grid.Row="0" BorderBrush="{DynamicResource Border}" BorderThickness="0,0,0,1" Padding="12,8">
             <StackPanel Orientation="Horizontal">
                 <Button Style="{StaticResource PrimaryBtn}" Content="{DynamicResource L_Rules_Add}" Name="BtnAdd" Click="BtnAdd_Click"/>
-                <Button Style="{StaticResource ToolbarBtn}" Content="{DynamicResource L_Rules_Delete}" Name="BtnDel" Click="BtnDel_Click"/>
+                <TextBlock Text="{DynamicResource L_Rules_Template}" VerticalAlignment="Center" Margin="12,0,6,0"/>
+                <ComboBox Name="CmbTemplate" MinWidth="140" VerticalAlignment="Center" Margin="0,0,4,0"
+                          HorizontalAlignment="Left"
+                          Style="{StaticResource ComboBoxBox}"
+                          ToolTip="{DynamicResource L_Rules_TemplateTip}"
+                          SelectionChanged="CmbTemplate_SelectionChanged">
+                    <ComboBoxItem Content="{DynamicResource L_Rules_TplUsers}"/>
+                    <ComboBoxItem Content="{DynamicResource L_Rules_TplAppData}"/>
+                    <ComboBoxItem Content="{DynamicResource L_Rules_TplLocalAppData}"/>
+                    <ComboBoxItem Content="{DynamicResource L_Rules_TplCustom}"/>
+                </ComboBox>
+                <Button Style="{StaticResource ToolbarBtn}" Content="{DynamicResource L_Rules_Delete}" Name="BtnDel" Click="BtnDel_Click"
+                        ToolTip="{DynamicResource L_Rules_DeleteTip}"/>
             </StackPanel>
         </Border>
 
@@ -36,53 +49,108 @@
             </ListView>
         </Border>
 
-        <!-- 编辑区 -->
+        <!-- 编辑区：纵向表单（规则名 + 模式 / 原始路径 / 目标路径 / 排除 + 保存） -->
         <Border Grid.Row="2" BorderBrush="{DynamicResource Border}" BorderThickness="0,1,0,0" Padding="12,10">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="2*"/>
+                    <ColumnDefinition Width="1*"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Grid.Row="0" Grid.Column="0" Text="{DynamicResource L_Rules_Name}" VerticalAlignment="Center" Margin="0,0,8,6"/>
-                <!-- 规则名缩短，右侧放规则级模式下拉（仅“自定义”状态下可编辑） -->
-                <Grid Grid.Row="0" Grid.Column="1" Margin="0,0,0,6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBox Grid.Column="0" Name="TxtName"
-                             Style="{StaticResource InputBox}"/>
-                    <TextBlock Grid.Column="1" Text="{DynamicResource L_Rules_Mode}" VerticalAlignment="Center" Margin="12,0,8,0"/>
-                    <ComboBox Grid.Column="2" Name="CmbRuleMode"
-                              Style="{StaticResource ComboBoxBox}"
+                <!-- 规则名（约 2/3 宽）+ 规则级模式（约 1/3 宽，仅“自定义”状态下可编辑） -->
+                <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,12,0">
+                    <TextBlock Text="{DynamicResource L_Rules_Name}"
+                               Foreground="{DynamicResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Name="TxtName" Style="{StaticResource InputBox}" TextChanged="Input_Changed"/>
+                    <TextBlock Name="TxtNameError" Style="{StaticResource FieldErrorText}"/>
+                </StackPanel>
+
+                <StackPanel Grid.Row="0" Grid.Column="1">
+                    <TextBlock Text="{DynamicResource L_Rules_Mode}"
+                               Foreground="{DynamicResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                    <ComboBox Name="CmbRuleMode" Style="{StaticResource ComboBoxBox}"
+                              HorizontalAlignment="Stretch"
                               ToolTip="{DynamicResource L_Rules_ModeTip}">
                         <ComboBoxItem Content="Simple"/>
                         <ComboBoxItem Content="SimplePro"/>
                         <ComboBoxItem Content="Overlay"/>
                     </ComboBox>
-                </Grid>
-
-                <TextBlock Grid.Row="1" Grid.Column="0" Text="{DynamicResource L_Rules_Origin}" VerticalAlignment="Center" Margin="0,0,8,6"/>
-                <TextBox Grid.Row="1" Grid.Column="1" Name="TxtOrigin"
-                         Style="{StaticResource InputBox}" Margin="0,0,0,6"
-                         TextChanged="TxtOrigin_TextChanged"/>
-
-                <TextBlock Grid.Row="2" Grid.Column="0" Text="{DynamicResource L_Rules_Target}" VerticalAlignment="Center" Margin="0,0,8,0"/>
-                <TextBox Grid.Row="2" Grid.Column="1" Name="TxtTarget"
-                         Style="{StaticResource InputBox}"/>
-
-                <StackPanel Grid.Row="0" Grid.RowSpan="3" Grid.Column="2" VerticalAlignment="Top" Margin="12,0,0,0">
-                    <Button Style="{StaticResource PrimaryBtn}" Content="{DynamicResource L_Rules_Save}" Click="BtnSave_Click"/>
                 </StackPanel>
+
+                <!-- 原始路径 -->
+                <StackPanel Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,10,0,0">
+                    <TextBlock Text="{DynamicResource L_Rules_Origin}"
+                               Foreground="{DynamicResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                    <TextBox Name="TxtOrigin" Style="{StaticResource InputBox}" TextChanged="Input_Changed"/>
+                    <TextBlock Name="TxtOriginError" Style="{StaticResource FieldErrorText}"/>
+                </StackPanel>
+
+                <!-- 目标路径：前缀固定为 安装目录\data\<程序名>\，只需要填写其下的子目录 -->
+                <StackPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,10,0,0">
+                    <TextBlock Text="{DynamicResource L_Rules_Target}"
+                               Foreground="{DynamicResource TextSecondary}" FontSize="12" Margin="0,0,0,4"/>
+                    <Border Background="{DynamicResource SurfaceAlt}" BorderBrush="{DynamicResource Border}"
+                            BorderThickness="1" CornerRadius="6" MinHeight="32" Padding="8,0"
+                            ToolTip="{DynamicResource L_Rules_TargetPrefixTip}">
+                        <DockPanel LastChildFill="True">
+                            <TextBlock Name="TxtTargetPrefix" DockPanel.Dock="Left" VerticalAlignment="Center"
+                                       FontSize="12" Foreground="{DynamicResource TextMuted}"
+                                       MaxWidth="360" TextTrimming="CharacterEllipsis"/>
+                            <TextBox Name="TxtTarget" Background="Transparent" BorderThickness="0" Padding="0"
+                                     VerticalContentAlignment="Center" FontSize="12"
+                                     Foreground="{DynamicResource TextBody}"
+                                     TextChanged="Input_Changed"/>
+                        </DockPanel>
+                    </Border>
+                    <StackPanel Orientation="Horizontal">
+                        <TextBlock Name="TxtTargetError" Style="{StaticResource FieldErrorText}" TextWrapping="Wrap" MaxWidth="430"/>
+                        <!-- 旧规则的目标是固定前缀之外的完整路径时，点一下即可改成子目录 -->
+                        <Button Name="BtnFixTarget" Style="{StaticResource ToolbarBtn}" Margin="8,4,0,0" Padding="8,2"
+                                VerticalAlignment="Top" Visibility="Collapsed"
+                                Content="{DynamicResource L_Rules_FixTarget}"
+                                ToolTip="{DynamicResource L_Rules_FixTargetTip}"
+                                Click="BtnFixTarget_Click"/>
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- 底部一行：排除此目录（直通，不重定向） + 保存 -->
+                <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                        <CheckBox Name="ChkExclude" Content="{DynamicResource L_Rules_Exclude}"
+                                  Foreground="{DynamicResource TextBody}"
+                                  ToolTip="{DynamicResource L_Rules_ExcludeTip}"
+                                  Checked="ChkExclude_Changed" Unchecked="ChkExclude_Changed"/>
+                        <TextBlock Name="TxtBlocked" Style="{StaticResource FieldErrorText}" Margin="0,4,0,0"/>
+                    </StackPanel>
+                    <Button Grid.Column="1" Style="{StaticResource PrimaryBtn}" Name="BtnSave"
+                            Content="{DynamicResource L_Rules_Save}" Click="BtnSave_Click"
+                            VerticalAlignment="Center"/>
+                </Grid>
             </Grid>
+        </Border>
+
+        <!-- 搬迁数据遮罩：大目录移动耗时较长，用等待动画代替“界面卡死” -->
+        <Border Name="BusyOverlay" Grid.RowSpan="3" Visibility="Collapsed" Background="#66000000">
+            <Border Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                    CornerRadius="10" Padding="22,16" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <StackPanel MinWidth="200" MaxWidth="320">
+                    <TextBlock Name="TxtBusyText" FontSize="13" Foreground="{DynamicResource TextBody}"
+                               TextWrapping="Wrap" TextAlignment="Center"/>
+                    <ProgressBar Height="3" Margin="0,12,0,0" IsIndeterminate="True"
+                                 Background="{DynamicResource SurfaceAlt}"
+                                 Foreground="{DynamicResource Accent}" BorderThickness="0"/>
+                </StackPanel>
+            </Border>
         </Border>
     </Grid>
 </UserControl>
