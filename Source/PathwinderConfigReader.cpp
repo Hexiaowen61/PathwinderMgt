@@ -53,6 +53,9 @@ namespace Pathwinder
       ConfigurationFileLayoutNameAndValueType(
           Strings::kStrConfigurationSettingFilesystemRuleFilePattern,
           Infra::Configuration::EValueType::StringMultiValue),
+      ConfigurationFileLayoutNameAndValueType(
+          Strings::kStrConfigurationSettingFilesystemRuleExclude,
+          Infra::Configuration::EValueType::Boolean),
   };
 
   /// Checks if the specified section name could correspond with a section that defines a

@@ -60,6 +60,10 @@ namespace Pathwinder
     inline constexpr std::wstring_view kStrConfigurationSettingFilesystemRuleFilePattern =
         L"FilePattern";
 
+    /// Configuration file setting for marking a filesystem rule as an exclusion rule, meaning that
+    /// anything it matches is not redirected at all.
+    inline constexpr std::wstring_view kStrConfigurationSettingFilesystemRuleExclude = L"Exclude";
+
     /// Determines if the specified filename matches the specified file pattern. An empty file
     /// pattern is presumed to match everything. Input filename must not contain any backslash
     /// separators, as it is intended to represent a file within a directory rather than a path.

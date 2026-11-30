@@ -127,6 +127,7 @@
     <ClCompile Include="Source\Test\Case\Unit\DirectoryOperationQueueTest.cpp" />
     <ClCompile Include="Source\Test\Case\Unit\FileInformationStructTest.cpp" />
     <ClCompile Include="Source\Test\Case\Unit\FilesystemDirectorBuilderTest.cpp" />
+    <ClCompile Include="Source\Test\Case\Unit\FilesystemDirectorExcludeTest.cpp" />
     <ClCompile Include="Source\Test\Case\Unit\FilesystemDirectorTest.cpp" />
     <ClCompile Include="Source\Test\Case\Unit\FilesystemExecutorSimpleProTest.cpp" />
     <ClCompile Include="Source\Test\Case\Unit\FilesystemExecutorTest.cpp" />
