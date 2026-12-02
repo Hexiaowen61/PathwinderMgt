@@ -1,6 +1,19 @@
 # Visual Studio generated .editorconfig file with C++ settings.
 root = true
 
+# --- 全局：强制 CRLF，所有文件类型 ---
+[*]
+end_of_line = crlf
+insert_final_newline = true
+trim_trailing_whitespace = true
+charset = utf-8
+
+# --- C# / XAML / PowerShell / Inno Setup ---
+[*.{cs,csproj,xaml,ps1,iss}]
+end_of_line = crlf
+indent_style = space
+indent_size = 4
+
 [*.{c,c++,cc,cpp,cppm,cxx,h,h++,hh,hpp,hxx,inl,ipp,ixx,tlh,tli}]
 
 # Visual C++ Code Style settings

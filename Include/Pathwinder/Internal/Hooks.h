@@ -233,5 +233,112 @@ namespace Pathwinder
     HOOKSHOT_DYNAMIC_HOOK_FROM_FUNCTION(ShellExecuteExA);
     HOOKSHOT_DYNAMIC_HOOK_FROM_FUNCTION(ShellExecuteExW);
 
+    /// VirtualDeviceSettings is populated from the [VirtualDevice] ini section during Globals
+    /// initialization. Hook functions read it to determine which values to spoof.
+    struct VirtualDeviceSettings
+    {
+      std::wstring MachineGuid;
+      std::wstring ComputerName;
+      std::wstring MacAddress;
+      std::wstring DiskSerial;
+      std::wstring Domain;
+      bool HasMachineGuid() const { return !MachineGuid.empty(); }
+      bool HasComputerName() const { return !ComputerName.empty(); }
+      bool HasMacAddress() const { return !MacAddress.empty(); }
+      bool HasDiskSerial() const { return !DiskSerial.empty(); }
+      bool HasDomain() const { return !Domain.empty(); }
+    };
+
+    /// Sets/gets the virtual device settings loaded from the configuration file. Set during
+    /// initialization before hooks are installed; pointer is non-owning and valid for the
+    /// lifetime of the process.
+    void SetVirtualDevice(const VirtualDeviceSettings* settings);
+    const VirtualDeviceSettings* GetVirtualDevice();
+
+    /// advapi32.dll!RegQueryValueExW — spoofs MachineGuid and other value names when the
+    /// caller requests them. Installed as UNPROTECTED in SetAllHooksOrDie so failure is
+    /// non-fatal (enhancement feature, not core Pathwinder behavior).
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        RegQueryValueExW,
+        LONG(WINAPI)(
+            HKEY,
+            LPCWSTR,
+            DWORD,
+            LPDWORD,
+            LPBYTE,
+            LPDWORD));
+
+    /// advapi32.dll!RegGetValueW — separate registry value read entry point that does not route
+    /// through RegQueryValueExW, so it needs its own hook to stay consistent.
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        RegGetValueW,
+        LONG(WINAPI)(
+            HKEY,
+            LPCWSTR,
+            LPCWSTR,
+            DWORD,
+            LPDWORD,
+            PVOID,
+            LPDWORD));
+
+    /// ntdll.dll!NtQueryValueKey — deepest user-mode registry value read. Covers callers that
+    /// bypass advapi32 entirely. The information class is declared as ULONG because it is
+    /// ABI-identical to KEY_VALUE_INFORMATION_CLASS.
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        NtQueryValueKey,
+        NTSTATUS(__stdcall)(
+            HANDLE,
+            PUNICODE_STRING,
+            ULONG,
+            PVOID,
+            ULONG,
+            PULONG));
+
+    /// kernel32.dll!GetComputerNameW / GetComputerNameExW — computer name spoofing.
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        GetComputerNameW,
+        BOOL(WINAPI)(
+            LPWSTR,
+            LPDWORD));
+
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        GetComputerNameExW,
+        BOOL(WINAPI)(
+            COMPUTER_NAME_FORMAT,
+            LPWSTR,
+            LPDWORD));
+
+    /// iphlpapi.dll!GetAdaptersInfo / GetAdaptersAddresses — MAC address spoofing. Parameter
+    /// types are declared as PVOID so this header does not need to pull in the full adapter
+    /// structure definitions.
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        GetAdaptersInfo,
+        ULONG(WINAPI)(
+            PVOID,
+            PULONG));
+
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        GetAdaptersAddresses,
+        ULONG(WINAPI)(
+            ULONG,
+            ULONG,
+            PVOID,
+            PVOID,
+            PULONG));
+
+    /// kernel32.dll!DeviceIoControl — rewrites the serial number inside storage descriptors
+    /// returned by IOCTL_STORAGE_QUERY_PROPERTY.
+    HOOKSHOT_DYNAMIC_HOOK_FROM_TYPESPEC(
+        DeviceIoControl,
+        BOOL(WINAPI)(
+            HANDLE,
+            DWORD,
+            LPVOID,
+            DWORD,
+            LPVOID,
+            DWORD,
+            LPDWORD,
+            LPOVERLAPPED));
+
   } // namespace Hooks
 } // namespace Pathwinder
