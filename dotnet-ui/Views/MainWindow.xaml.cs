@@ -153,6 +153,21 @@ namespace PathwinderMgt.Views
             };
             _undoBar = new UndoBar(UndoPanel, TxtUndo, BtnUndo, TxtUndoCountdown);
             Loaded += MainWindow_Loaded;
+            // 启动时先用 DWM cloak 把窗口藏起来（窗口仍正常显示、渲染、触发事件），
+            // WPF 首帧渲染完成后再取消 cloak：用户看到的第一帧就是已经画好的界面，
+            // 不会看到首帧之前那块系统白底。超时兜底防止窗口一直不显示。
+            ContentRendered += (_, _) => ScheduleReveal();
+            var revealFallback = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromSeconds(3)
+            };
+            revealFallback.Tick += (_, _) =>
+            {
+                revealFallback.Stop();
+                Log.Info("[启动] 兜底定时器触发，强制显示主窗口");
+                RevealWindow();
+            };
+            revealFallback.Start();
             ThemeManager.ThemeChanged += OnThemeChanged;
             Loc.LanguageChanged += OnLanguageChanged;
             Closed += (_, _) =>
@@ -161,6 +176,49 @@ namespace PathwinderMgt.Views
                 Loc.LanguageChanged -= OnLanguageChanged;
                 _undoBar.Hide();
             };
+        }
+
+        /// <summary>
+        /// 启动时主窗口会先以原生表面出现，深色主题下会闪一大片白底 + 浅色标题栏；
+        /// 由 WindowSurface 接管背景擦除并提前应用深色标题栏，同时用 DWM cloak 隐藏窗口，
+        /// 等首帧渲染完成后再取消 cloak 显示。
+        /// </summary>
+        protected override void OnSourceInitialized(EventArgs e)
+        {
+            base.OnSourceInitialized(e);
+            WindowSurface.Attach(this);
+            // 启动瞬间先用 DWM cloak 把窗口藏起来（窗口仍正常渲染），避免首帧前的原生白底被看到
+            WindowSurface.SetCloaked(this, true);
+            Log.Info("[启动] 窗口句柄已创建，已 cloak，等待首帧");
+        }
+
+        private bool _revealed;
+
+        /// <summary>首帧渲染完成后再等一小会儿（让 DWM 把这一帧合成完），然后取消 cloak 显示。</summary>
+        private void ScheduleReveal()
+        {
+            Log.Info("[启动] ContentRendered（首帧已渲染），等待 DWM 合成后取消 cloak");
+            var timer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(80)
+            };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                RevealWindow();
+            };
+            timer.Start();
+        }
+
+        /// <summary>把启动窗口显示出来（ContentRendered 延后、兜底定时器都可能调用，重复调用无副作用）。</summary>
+        private void RevealWindow()
+        {
+            if (_revealed || !IsInitialized) return;
+            _revealed = true;
+            // 取消 cloak：DWM 里窗口内容已经合成好了，这里直接显示已渲染的界面
+            WindowSurface.SetCloaked(this, false);
+            if (IsVisible) Activate();
+            Log.Info("[启动] 主窗口已显示");
         }
 
         /// <summary>主题切换后重建行：状态标签与架构列的颜色是构造时取的快照，需重新取色。</summary>
@@ -201,6 +259,10 @@ namespace PathwinderMgt.Views
 
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
+            // 首帧渲染前窗口会先以系统白底显示，而下面的初始化（校验快捷方式等）会占住 UI 线程，
+            // 让首帧更晚；这里在阻塞之前先把客户区刷成主题底色，白底不会停留到初始化结束。
+            WindowSurface.FillNow(this);
+
             // 运行库缺失会导致注入失败：优先提示，避免用户误以为重定向本身有问题
             App.CheckVcRuntime();
 
@@ -1198,7 +1260,47 @@ namespace PathwinderMgt.Views
         private void OpenDetail(ProgramEntry p)
         {
             var dlg = new ProgramWindow(_cfg, p, _service) { Owner = this };
-            dlg.ShowDialog();
+            // 任务栏只有主窗口图标（详情 ShowInTaskbar=False），详情的「最小化」由 ProgramWindow
+            // 拦截后转交给主窗口，因此这里只处理还原：还原后前台会落在主窗口（模态期间是禁用窗口），
+            // 立即把前台还给详情页，避免键盘输入丢失。
+            // 不要再用定时器错开两窗口：那段时间主窗口正好盖住详情页（尤其是最大化的主窗口）。
+            //
+            // 另一处遮挡来自 DWM：任务栏还原的过渡动画在合成层播放，动画层不受窗口 z 序约束，
+            // 即使详情已在主窗口之上，动画期间仍会看到首页盖住详情好几帧。详情打开期间禁用
+            // 主窗口的 DWM 过渡，让还原瞬时完成，两个窗口在同一帧出现；关闭详情后恢复动画。
+            // 详情窗口同样从一开始就禁用过渡：淡入的窗口是半透明的，动画期间会透出后面的首页；
+            // 首帧之前的窗口表面已由 ProgramWindow 用主题底色擦过，不需要靠淡入来遮白底。
+            bool ownerMinimized = false;
+            void OwnerStateChanged(object sender, EventArgs e)
+            {
+                if (WindowState == WindowState.Minimized) { ownerMinimized = true; return; }
+                if (!ownerMinimized) return;
+                ownerMinimized = false;
+                // 兜底：绕过钩子被最小化的详情（如 Win+D），同帧恢复，避免只剩主窗口
+                if (dlg.WindowState == WindowState.Minimized) dlg.WindowState = WindowState.Normal;
+                // 系统把 owner 还原后，owned 详情通常要再过约 30ms 才显示，中间会露出首页；
+                // 这里主动同轮显示，两个窗口一起合成。
+                dlg.ShowImmediately();
+                dlg.Activate();
+                // 任务栏还原后 shell 还可能再把前台给主窗口（模态期间是禁用窗口）：等消息队列
+                // 空下来复核一次，把焦点留在详情页；这不是延时展示，只补前台状态。
+                dlg.Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (dlg.IsVisible && !dlg.IsActive) dlg.Activate();
+                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            }
+            StateChanged += OwnerStateChanged;
+            try
+            {
+                DwmEffects.SetTransitionsDisabled(this, true);
+                dlg.SourceInitialized += (_, _) => DwmEffects.SetTransitionsDisabled(dlg, true);
+                dlg.ShowDialog();
+            }
+            finally
+            {
+                StateChanged -= OwnerStateChanged;
+                DwmEffects.SetTransitionsDisabled(this, false);
+            }
             ConfigManager.Save(_cfg);
             // 只刷新受影响的那一行。详情窗口保存时会用拷贝替换成新的 ProgramEntry 实例，
             // 若走 RefreshRows() 会因引用不等而整表 Clear()+Add()，把滚动位置冲回顶部。
