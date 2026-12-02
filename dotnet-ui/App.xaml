@@ -9,19 +9,20 @@
                 <ResourceDictionary Source="Themes/Light.xaml"/>
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- 滚动条：默认模板取系统色（浅色）不随主题变化，这里用主题色重画 -->
-            <Style x:Key="ThemedScrollThumb" TargetType="Thumb">
+            <!-- 极细悬浮滚动条：8px 宽，半透明圆角滑块，默认 0.2 / 悬浮拖拽 0.8；无上下箭头、无可见轨道 -->
+            <Style x:Key="ThinScrollThumb" TargetType="Thumb">
+                <Setter Property="MinHeight" Value="30"/>
                 <Setter Property="Template">
                     <Setter.Value>
                         <ControlTemplate TargetType="Thumb">
                             <Border x:Name="Bd" Background="{DynamicResource BorderStrong}"
-                                    CornerRadius="3" Margin="3"/>
+                                    CornerRadius="4" Margin="2" Opacity="0.25"/>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TextMuted}"/>
+                                    <Setter TargetName="Bd" Property="Opacity" Value="0.75"/>
                                 </Trigger>
                                 <Trigger Property="IsDragging" Value="True">
-                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource TextSecondary}"/>
+                                    <Setter TargetName="Bd" Property="Opacity" Value="0.9"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
@@ -29,14 +30,14 @@
                 </Setter>
             </Style>
 
-            <ControlTemplate x:Key="VerticalScrollBar" TargetType="ScrollBar">
-                <Grid Background="{TemplateBinding Background}">
+            <ControlTemplate x:Key="ThinVerticalScrollBar" TargetType="ScrollBar">
+                <Grid Background="Transparent">
                     <Track x:Name="PART_Track" IsDirectionReversed="True">
                         <Track.DecreaseRepeatButton>
                             <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/>
                         </Track.DecreaseRepeatButton>
                         <Track.Thumb>
-                            <Thumb Style="{StaticResource ThemedScrollThumb}"/>
+                            <Thumb Style="{StaticResource ThinScrollThumb}"/>
                         </Track.Thumb>
                         <Track.IncreaseRepeatButton>
                             <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/>
@@ -45,14 +46,14 @@
                 </Grid>
             </ControlTemplate>
 
-            <ControlTemplate x:Key="HorizontalScrollBar" TargetType="ScrollBar">
-                <Grid Background="{TemplateBinding Background}">
+            <ControlTemplate x:Key="ThinHorizontalScrollBar" TargetType="ScrollBar">
+                <Grid Background="Transparent">
                     <Track x:Name="PART_Track" IsDirectionReversed="False">
                         <Track.DecreaseRepeatButton>
                             <RepeatButton Command="ScrollBar.PageLeftCommand" Opacity="0" Focusable="False"/>
                         </Track.DecreaseRepeatButton>
                         <Track.Thumb>
-                            <Thumb Style="{StaticResource ThemedScrollThumb}"/>
+                            <Thumb Style="{StaticResource ThinScrollThumb}"/>
                         </Track.Thumb>
                         <Track.IncreaseRepeatButton>
                             <RepeatButton Command="ScrollBar.PageRightCommand" Opacity="0" Focusable="False"/>
@@ -63,18 +64,60 @@
 
             <Style TargetType="ScrollBar">
                 <Setter Property="Background" Value="Transparent"/>
-                <Setter Property="Width" Value="12"/>
-                <Setter Property="MinWidth" Value="12"/>
-                <Setter Property="Template" Value="{StaticResource VerticalScrollBar}"/>
+                <Setter Property="Width" Value="8"/>
+                <Setter Property="MinWidth" Value="8"/>
+                <Setter Property="Template" Value="{StaticResource ThinVerticalScrollBar}"/>
                 <Style.Triggers>
                     <Trigger Property="Orientation" Value="Horizontal">
                         <Setter Property="Width" Value="Auto"/>
                         <Setter Property="MinWidth" Value="0"/>
-                        <Setter Property="Height" Value="12"/>
-                        <Setter Property="Template" Value="{StaticResource HorizontalScrollBar}"/>
+                        <Setter Property="Height" Value="8"/>
+                        <Setter Property="Template" Value="{StaticResource ThinHorizontalScrollBar}"/>
                     </Trigger>
                 </Style.Triggers>
             </Style>
+
+            <!-- 悬浮 ScrollViewer 模板：滚动条以 Overlay 方式悬浮在内容上（右侧预留 10px，滑块在其中浮动），
+                 不会挤压内容宽度、左右面板拼接时滚动条出现不改变分隔线位置 -->
+            <ControlTemplate x:Key="FloatingScrollViewer" TargetType="ScrollViewer">
+                <Grid>
+                    <!-- ScrollViewer.Padding 通过 Margin 落到 ScrollContentPresenter 上，留出右侧预留空间 -->
+                    <ScrollContentPresenter x:Name="PART_ScrollContentPresenter"
+                                            Margin="{TemplateBinding Padding}"
+                                            CanContentScroll="{TemplateBinding CanContentScroll}"
+                                            Content="{TemplateBinding Content}"
+                                            ContentStringFormat="{TemplateBinding ContentStringFormat}"
+                                            ContentTemplate="{TemplateBinding ContentTemplate}"
+                                            ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                            CanHorizontallyScroll="False"
+                                            CanVerticallyScroll="True"/>
+                    <!-- 悬浮滚动条：Overlay 在 Grid 上，不占用 ScrollContentPresenter 的布局空间 -->
+                    <ScrollBar x:Name="PART_VerticalScrollBar"
+                               Orientation="Vertical"
+                               HorizontalAlignment="Right"
+                               VerticalAlignment="Stretch"
+                               Margin="0,2,2,2"
+                               Width="8"
+                               ViewportSize="{TemplateBinding ViewportHeight}"
+                               Maximum="{TemplateBinding ScrollableHeight}"
+                               Minimum="0"
+                               Value="{TemplateBinding VerticalOffset}"
+                               Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}"
+                               Background="Transparent"/>
+                    <ScrollBar x:Name="PART_HorizontalScrollBar"
+                               Orientation="Horizontal"
+                               HorizontalAlignment="Stretch"
+                               VerticalAlignment="Bottom"
+                               Margin="2,0,2,0"
+                               Height="8"
+                               ViewportSize="{TemplateBinding ViewportWidth}"
+                               Maximum="{TemplateBinding ScrollableWidth}"
+                               Minimum="0"
+                               Value="{TemplateBinding HorizontalOffset}"
+                               Visibility="{TemplateBinding ComputedHorizontalScrollBarVisibility}"
+                               Background="Transparent"/>
+                </Grid>
+            </ControlTemplate>
 
             <!-- 列表表头：跟随主题，避免深色下出现系统浅色渐变 -->
             <Style TargetType="GridViewColumnHeader">

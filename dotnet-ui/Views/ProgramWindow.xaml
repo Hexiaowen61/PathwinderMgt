@@ -1,7 +1,7 @@
 <Window x:Class="PathwinderMgt.Views.ProgramWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="{DynamicResource L_Prog_Title}" Height="780" Width="1040" MinWidth="900" MinHeight="660"
+        Title="{DynamicResource L_Prog_Title}" Height="780" Width="1180" MinWidth="1020" MinHeight="660"
         Icon="pack://application:,,,/app.ico"
         UseLayoutRounding="True" SnapsToDevicePixels="True"
         Background="{DynamicResource WindowBg}"
@@ -34,22 +34,24 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
         </Style>
 
-        <!-- 只读值：圆角浅底、无插入光标、无聚焦边框；文字可选中复制（看起来不是输入框） -->
+        <!-- 只读值：圆角浅底、无插入光标、无聚焦边框；文字可选中复制（看起来不是输入框）
+             高度与虚拟设备输入行一致（固定 32）：长路径单行显示，不再撑高整块布局 -->
         <Style x:Key="ValueBox" TargetType="TextBox">
             <Setter Property="IsReadOnly" Value="True"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="TextWrapping" Value="NoWrap"/>
             <Setter Property="FontFamily" Value="Consolas"/>
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
             <Setter Property="Background" Value="{DynamicResource SurfaceAlt}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Border}"/>
             <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Padding" Value="8,5"/>
-            <Setter Property="MinHeight" Value="32"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="CaretBrush" Value="Transparent"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="VerticalScrollBarVisibility" Value="Disabled"/>
-            <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
+            <Setter Property="HorizontalScrollBarVisibility" Value="Hidden"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="TextBox">
@@ -64,6 +66,13 @@
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
+        </Style>
+
+        <!-- 可编辑值：跟 ValueBox 同款外观 + 可输入 -->
+        <Style x:Key="EditableValueBox" TargetType="TextBox" BasedOn="{StaticResource ValueBox}">
+            <Setter Property="IsReadOnly" Value="False"/>
+            <Setter Property="IsEnabled" Value="False"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}"/>
         </Style>
 
         <!-- 指令内容的标签：与值同一字体字号，首行基线与值对齐 -->
@@ -87,6 +96,101 @@
             <Setter Property="VerticalScrollBarVisibility" Value="Disabled"/>
             <Setter Property="HorizontalScrollBarVisibility" Value="Disabled"/>
         </Style>
+
+        <!-- 虚拟设备：单行输入容器（圆角浅底 = 输入框本体，内含状态圆/输入/属性提示/复制） -->
+        <Style x:Key="VirtInputRow" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource SurfaceAlt}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderInput}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        </Style>
+
+        <!-- 行内输入框：无边框透明，独占中间空间；与既有 EditableValueBox 同字体同色 -->
+        <Style x:Key="VirtInput" TargetType="TextBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimary}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="IsEnabled" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 输入框内部末尾的灰色属性提示词 -->
+        <Style x:Key="VirtHint" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- 行内复制图标按钮 -->
+        <Style x:Key="VirtCopyBtn" TargetType="Button">
+            <Setter Property="Width" Value="24"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="ToolTip" Value="{DynamicResource L_Prog_VirtCopyTip}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="Transparent" CornerRadius="4">
+                            <TextBlock x:Name="Icon" Text="&#xE8C8;" FontFamily="Segoe MDL2 Assets" FontSize="12"
+                                       Foreground="{DynamicResource TextMuted}"
+                                       HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource HoverBg}"/>
+                                <Setter TargetName="Icon" Property="Foreground" Value="{DynamicResource TextSecondary}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Icon" Property="Opacity" Value="0.35"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 无底色的图标按钮：悬浮时只降低图标不透明度，不出现任何背景块 -->
+        <Style x:Key="GhostIconBtn" TargetType="Button">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="Transparent">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Opacity" Value="0.7"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -102,9 +206,12 @@
                 <ColumnDefinition Width="62*"/>
             </Grid.ColumnDefinitions>
 
-            <!-- 左列 -->
+            <!-- 左列：内部 ScrollViewer 悬浮滚动条模板，右侧 10px Padding 永久预留；左右面板紧贴 -->
             <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled" Margin="0,0,6,0">
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="0,0,10,0"
+                          Template="{StaticResource FloatingScrollViewer}"
+                          CanContentScroll="False">
                 <StackPanel>
                     <!-- 程序信息 -->
                     <Border Style="{StaticResource Card}" Padding="0">
@@ -235,7 +342,7 @@
                                            Text="{DynamicResource L_Prog_SectionMark}"/>
                             </Border>
                             <StackPanel Margin="13">
-                            <!-- Hookshot 诊断日志开关（默认关闭，LogLevel=0；开启后经快捷方式启动会在桌面生成日志，管理器自动清理并补子进程授权） -->
+                            <!-- 诊断日志开关：同时控制 Hookshot 与 Pathwinder，开启时两者均为 LogLevel=5 -->
                             <CheckBox Name="ChkHookshotLog" Foreground="{DynamicResource TextSecondary}"
                                       Checked="ChkHookshotLog_Changed" Unchecked="ChkHookshotLog_Changed"
                                       ToolTip="{DynamicResource L_Prog_HookshotLogTip}">
@@ -249,29 +356,308 @@
                                 <TextBlock Text="{DynamicResource L_Prog_ManageMarkLabel}"
                                            Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
                             </CheckBox>
+                            <!-- 使用虚拟设备：启用后 Pathwinder 内核 hook 拦截注册表/系统 API 返回假指纹；
+                                 勾选时下方配置区平滑展开，取消勾选时平滑收起
+                                 右侧"✓ 已自动保存 / 已复制"反馈文字在此行右端显示 -->
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox Grid.Column="0" Name="ChkVirtualEnable"
+                                          Foreground="{DynamicResource TextSecondary}"
+                                          Checked="ChkVirtualEnable_Changed" Unchecked="ChkVirtualEnable_Changed"
+                                          ToolTip="{DynamicResource L_Prog_VirtualEnableTip}">
+                                    <TextBlock Text="{DynamicResource L_Prog_VirtualEnable}"
+                                               Foreground="{DynamicResource TextSecondary}" TextWrapping="Wrap"/>
+                                </CheckBox>
+                                <!-- 自动保存 / 复制反馈：默认折叠，失焦/复制时短暂显示，2s 后淡出 -->
+                                <TextBlock Grid.Column="1" Name="TxtVirtAutoSave"
+                                           Foreground="{DynamicResource Accent}" FontSize="11"
+                                           VerticalAlignment="Center" Visibility="Collapsed"/>
+                            </Grid>
+
+                            <!-- 配置区手风琴容器：高度 + 透明度过渡，ClipToBounds 避免动画期间内容溢出；
+                                 整体右移 14px 形成对上级 CheckBox 的子项缩进 -->
+                            <Grid Name="AccordionHost" ClipToBounds="True" Margin="14,10,0,0"
+                                  Height="0" Visibility="Collapsed">
+                                <StackPanel Name="PanelVirtualDevice">
+                                    <!-- 首次使用引导：读完并点「开始」后才显示下面的全部配置与按钮（结构与全局引导一致） -->
+                                    <Border Name="VirtGuideCard" Background="{DynamicResource SurfaceAlt}"
+                                            BorderBrush="{DynamicResource Border}" BorderThickness="1"
+                                            CornerRadius="6" Padding="14">
+                                        <StackPanel>
+                                            <!-- 标题 + 步骤计数 -->
+                                            <DockPanel Margin="0,0,0,10" LastChildFill="False">
+                                                <TextBlock Text="{DynamicResource L_Prog_VirtGuideTitle}"
+                                                           FontSize="12" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimary}"
+                                                           VerticalAlignment="Center"/>
+                                                <TextBlock Name="TxtVirtGuideStep" DockPanel.Dock="Right"
+                                                           Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                                           VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                            </DockPanel>
+
+                                            <!-- 步骤圆点 1-2-3-4 -->
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                                <Border Name="BdVirtStep1" Width="24" Height="24" CornerRadius="12" Background="{DynamicResource Accent}">
+                                                    <TextBlock Name="TxtVirtStep1" Text="1" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource OnAccent}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                                <Border Width="18" Height="2" Background="{DynamicResource BorderInput}" VerticalAlignment="Center" Margin="5,0"/>
+                                                <Border Name="BdVirtStep2" Width="24" Height="24" CornerRadius="12" Background="{DynamicResource StatusIdleBg}">
+                                                    <TextBlock Name="TxtVirtStep2" Text="2" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource TextMuted}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                                <Border Width="18" Height="2" Background="{DynamicResource BorderInput}" VerticalAlignment="Center" Margin="5,0"/>
+                                                <Border Name="BdVirtStep3" Width="24" Height="24" CornerRadius="12" Background="{DynamicResource StatusIdleBg}">
+                                                    <TextBlock Name="TxtVirtStep3" Text="3" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource TextMuted}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                                <Border Width="18" Height="2" Background="{DynamicResource BorderInput}" VerticalAlignment="Center" Margin="5,0"/>
+                                                <Border Name="BdVirtStep4" Width="24" Height="24" CornerRadius="12" Background="{DynamicResource StatusIdleBg}">
+                                                    <TextBlock Name="TxtVirtStep4" Text="4" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource TextMuted}" FontSize="11" FontWeight="SemiBold"/>
+                                                </Border>
+                                            </StackPanel>
+
+                                            <TextBlock Name="TxtVirtGuideStepTitle" FontSize="12" FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"/>
+                                            <TextBlock Name="TxtVirtGuideBody" TextWrapping="Wrap" LineHeight="19"
+                                                       Margin="0,6,0,0" Foreground="{DynamicResource TextSecondary}"/>
+
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+                                                <Button Name="BtnVirtGuideBack" Style="{StaticResource ToolbarBtn}"
+                                                        Content="{DynamicResource L_Guide_Back}" Click="BtnVirtGuideBack_Click"/>
+                                                <Button Name="BtnVirtGuideNext" Style="{StaticResource PrimaryBtn}" Margin="8,0,0,0"
+                                                        Content="{DynamicResource L_Guide_Next}" Click="BtnVirtGuideNext_Click"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 读完引导前整块隐藏：指纹输入、随机生成、验证、结果汇总与底部说明 -->
+                                    <StackPanel Name="VirtBodyPanel" Visibility="Collapsed">
+                                    <!-- MachineGuid：状态圆 + 输入框 + 灰提示 + 复制 -->
+                                    <Border Name="RowVirtMachineGuid" Style="{StaticResource VirtInputRow}"
+                                            ToolTip="{DynamicResource L_Prog_VirtualMachineGuidTip}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Grid.Column="0" Name="CircleMachineGuid" Width="16" Height="16"
+                                                  Margin="0,0,8,0" VerticalAlignment="Center"
+                                                  RenderTransformOrigin="0.5,0.5">
+                                                <Grid.RenderTransform>
+                                                    <ScaleTransform x:Name="ScaleMachineGuid" ScaleX="1" ScaleY="1"/>
+                                                </Grid.RenderTransform>
+                                                <Ellipse Name="FillMachineGuid" Fill="Transparent"
+                                                         Stroke="{DynamicResource BorderInput}" StrokeThickness="1.5"/>
+                                                <TextBlock Name="GlyphMachineGuid" Text="" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{DynamicResource OnAccent}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <TextBox Grid.Column="1" Name="TxtVirtMachineGuid" Style="{StaticResource VirtInput}"
+                                                     LostFocus="TxtVirt_LostFocus"/>
+                                            <TextBlock Grid.Column="2" Style="{StaticResource VirtHint}" Margin="8,0,6,0"
+                                                       Text="{DynamicResource L_Prog_VirtHintMachineGuid}"/>
+                                            <Button Grid.Column="3" Style="{StaticResource VirtCopyBtn}" Tag="MachineGuid"
+                                                    Click="BtnVirtCopy_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- ComputerName -->
+                                    <Border Name="RowVirtComputerName" Style="{StaticResource VirtInputRow}"
+                                            ToolTip="{DynamicResource L_Prog_VirtualComputerNameTip}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Grid.Column="0" Name="CircleComputerName" Width="16" Height="16"
+                                                  Margin="0,0,8,0" VerticalAlignment="Center"
+                                                  RenderTransformOrigin="0.5,0.5">
+                                                <Grid.RenderTransform>
+                                                    <ScaleTransform x:Name="ScaleComputerName" ScaleX="1" ScaleY="1"/>
+                                                </Grid.RenderTransform>
+                                                <Ellipse Name="FillComputerName" Fill="Transparent"
+                                                         Stroke="{DynamicResource BorderInput}" StrokeThickness="1.5"/>
+                                                <TextBlock Name="GlyphComputerName" Text="" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{DynamicResource OnAccent}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <TextBox Grid.Column="1" Name="TxtVirtComputerName" Style="{StaticResource VirtInput}"
+                                                     LostFocus="TxtVirt_LostFocus"/>
+                                            <TextBlock Grid.Column="2" Style="{StaticResource VirtHint}" Margin="8,0,6,0"
+                                                       Text="{DynamicResource L_Prog_VirtHintComputerName}"/>
+                                            <Button Grid.Column="3" Style="{StaticResource VirtCopyBtn}" Tag="ComputerName"
+                                                    Click="BtnVirtCopy_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- 网卡 MAC 地址 -->
+                                    <Border Name="RowVirtMac" Style="{StaticResource VirtInputRow}"
+                                            ToolTip="{DynamicResource L_Prog_VirtualMacTip}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Grid.Column="0" Name="CircleMac" Width="16" Height="16"
+                                                  Margin="0,0,8,0" VerticalAlignment="Center"
+                                                  RenderTransformOrigin="0.5,0.5">
+                                                <Grid.RenderTransform>
+                                                    <ScaleTransform x:Name="ScaleMac" ScaleX="1" ScaleY="1"/>
+                                                </Grid.RenderTransform>
+                                                <Ellipse Name="FillMac" Fill="Transparent"
+                                                         Stroke="{DynamicResource BorderInput}" StrokeThickness="1.5"/>
+                                                <TextBlock Name="GlyphMac" Text="" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{DynamicResource OnAccent}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <TextBox Grid.Column="1" Name="TxtVirtMac" Style="{StaticResource VirtInput}"
+                                                     LostFocus="TxtVirt_LostFocus"/>
+                                            <TextBlock Grid.Column="2" Style="{StaticResource VirtHint}" Margin="8,0,6,0"
+                                                       Text="{DynamicResource L_Prog_VirtHintMac}"/>
+                                            <Button Grid.Column="3" Style="{StaticResource VirtCopyBtn}" Tag="MacAddress"
+                                                    Click="BtnVirtCopy_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- 磁盘序列号 -->
+                                    <Border Name="RowVirtDiskSerial" Style="{StaticResource VirtInputRow}"
+                                            ToolTip="{DynamicResource L_Prog_VirtualDiskSerialTip}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Grid.Column="0" Name="CircleDiskSerial" Width="16" Height="16"
+                                                  Margin="0,0,8,0" VerticalAlignment="Center"
+                                                  RenderTransformOrigin="0.5,0.5">
+                                                <Grid.RenderTransform>
+                                                    <ScaleTransform x:Name="ScaleDiskSerial" ScaleX="1" ScaleY="1"/>
+                                                </Grid.RenderTransform>
+                                                <Ellipse Name="FillDiskSerial" Fill="Transparent"
+                                                         Stroke="{DynamicResource BorderInput}" StrokeThickness="1.5"/>
+                                                <TextBlock Name="GlyphDiskSerial" Text="" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{DynamicResource OnAccent}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <TextBox Grid.Column="1" Name="TxtVirtDiskSerial" Style="{StaticResource VirtInput}"
+                                                     LostFocus="TxtVirt_LostFocus"/>
+                                            <TextBlock Grid.Column="2" Style="{StaticResource VirtHint}" Margin="8,0,6,0"
+                                                       Text="{DynamicResource L_Prog_VirtHintDiskSerial}"/>
+                                            <Button Grid.Column="3" Style="{StaticResource VirtCopyBtn}" Tag="DiskSerial"
+                                                    Click="BtnVirtCopy_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- DNS 域名 -->
+                                    <Border Name="RowVirtDomain" Style="{StaticResource VirtInputRow}"
+                                            ToolTip="{DynamicResource L_Prog_VirtualDomainTip}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Grid.Column="0" Name="CircleDomain" Width="16" Height="16"
+                                                  Margin="0,0,8,0" VerticalAlignment="Center"
+                                                  RenderTransformOrigin="0.5,0.5">
+                                                <Grid.RenderTransform>
+                                                    <ScaleTransform x:Name="ScaleDomain" ScaleX="1" ScaleY="1"/>
+                                                </Grid.RenderTransform>
+                                                <Ellipse Name="FillDomain" Fill="Transparent"
+                                                         Stroke="{DynamicResource BorderInput}" StrokeThickness="1.5"/>
+                                                <TextBlock Name="GlyphDomain" Text="" FontSize="10" FontWeight="Bold"
+                                                           Foreground="{DynamicResource OnAccent}"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <TextBox Grid.Column="1" Name="TxtVirtDomain" Style="{StaticResource VirtInput}"
+                                                     LostFocus="TxtVirt_LostFocus"/>
+                                            <TextBlock Grid.Column="2" Style="{StaticResource VirtHint}" Margin="8,0,6,0"
+                                                       Text="{DynamicResource L_Prog_VirtHintDomain}"/>
+                                            <Button Grid.Column="3" Style="{StaticResource VirtCopyBtn}" Tag="Domain"
+                                                    Click="BtnVirtCopy_Click"/>
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- （已移至"使用虚拟设备"开关同一行右端） -->
+
+                                    <!-- 底部操作按钮：随机生成（普通）+ 验证（主色，读完全部引导步骤后才出现）；保存改为失焦自动保存 -->
+                                    <!-- 手风琴外层已带 14px 左缩进，子控件直接靠左，不再额外加 Margin 以免二级缩进 -->
+                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                        <Button Name="BtnVirtRandom" Style="{StaticResource ToolbarBtn}"
+                                                Content="{DynamicResource L_Prog_VirtualRandom}"
+                                                Click="BtnVirtRandom_Click"/>
+                                        <Button Name="BtnVirtVerify" Style="{StaticResource PrimaryBtn}" Margin="8,0,0,0"
+                                                Content="{DynamicResource L_Prog_VirtualVerify}"
+                                                Click="BtnVirtVerify_Click"/>
+                                    </StackPanel>
+
+                                    <!-- 验证结果汇总（语言切换时由 OnLanguageChanged 重刷；默认折叠，有验证结果时才展开） -->
+                                    <TextBlock Name="TxtVirtVerifySummary" Foreground="{DynamicResource TextMuted}"
+                                               FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0"
+                                               Visibility="Collapsed"/>
+
+                                    <!-- 底部使用说明 -->
+                                    <TextBlock Foreground="{DynamicResource TextMuted}" FontSize="11"
+                                               TextWrapping="Wrap" Margin="0,10,0,0">
+                                        <Run Text="{DynamicResource L_Prog_VirtualHintPre}"/>
+                                        <Run Text="{DynamicResource L_Prog_VirtualHintVerify}"
+                                             Foreground="{DynamicResource Accent}" FontWeight="SemiBold"/>
+                                        <Run Text="{DynamicResource L_Prog_VirtualHintPost}"/>
+                                    </TextBlock>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
                             </StackPanel>
                         </StackPanel>
                     </Border>
 
                     <!-- 数据占用：后台统计规则目标目录合计体积，可打开/清理（清理会丢失登录态，有二次确认） -->
                     <Border Style="{StaticResource Card}" Margin="0">
-                        <StackPanel>
-                            <TextBlock Name="TxtDataSize" FontSize="13" FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"/>
-                            <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                                <Button Name="BtnOpenData" Style="{StaticResource ToolbarBtn}"
-                                        Content="{DynamicResource L_Prog_OpenData}" Click="BtnOpenData_Click"/>
-                                <Button Name="BtnCleanData" Style="{StaticResource DangerRowBtn}"
-                                        Content="{DynamicResource L_Prog_CleanData}" Click="BtnCleanData_Click"
-                                        VerticalAlignment="Center"/>
+                        <Grid>
+                            <StackPanel>
+                                <TextBlock Name="TxtDataSize" FontSize="13" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimary}" TextWrapping="Wrap"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                    <Button Name="BtnOpenData" Style="{StaticResource ToolbarBtn}"
+                                            Content="{DynamicResource L_Prog_OpenData}" Click="BtnOpenData_Click"/>
+                                    <Button Name="BtnCleanData" Style="{StaticResource DangerRowBtn}"
+                                            Content="{DynamicResource L_Prog_CleanData}" Click="BtnCleanData_Click"
+                                            VerticalAlignment="Center"/>
+                                </StackPanel>
                             </StackPanel>
-                        </StackPanel>
+
+                            <!-- 右上角刷新按钮 -->
+                            <Button Name="BtnRefreshData" Grid.Row="0" Style="{StaticResource GhostIconBtn}"
+                                    ToolTip="{DynamicResource L_Prog_RefreshDataTip}"
+                                    Click="BtnRefreshData_Click"
+                                    HorizontalAlignment="Right" VerticalAlignment="Top">
+                                <!-- 刷新图标：与首页刷新按钮同一套描边圆弧 + 箭头几何，等比缩放到 15px -->
+                                <Path Width="15" Height="15" Stretch="Uniform"
+                                      Stroke="{DynamicResource TextBody}" StrokeThickness="2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                      Data="M23,4 L23,10 L17,10 M20.49,15 A9,9 0 1 1 18.37,5.64 L23,10"/>
+                            </Button>
+                        </Grid>
                     </Border>
                 </StackPanel>
             </ScrollViewer>
 
             <!-- 右列：规则编辑宿主（指令内容已移入左列程序信息卡片） -->
-            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="0" Margin="6,0,0,0">
+            <Border Grid.Column="1" Style="{StaticResource Card}" Padding="0">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>

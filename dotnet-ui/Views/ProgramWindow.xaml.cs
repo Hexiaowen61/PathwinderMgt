@@ -9,6 +9,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using Path = System.IO.Path;
 using PathwinderMgt.Models;
 using PathwinderMgt.Services;
 
@@ -33,6 +36,7 @@ namespace PathwinderMgt.Views
         private readonly ProgramService _service;
         private bool _loading;
         private bool _dirty; // 规则等数据已变更，已受管时需显示“更新指令”
+        private VirtVerifyResult _lastVerifyResult; // 最近一次虚拟设备验证结果，用于语言切换重刷汇总
 
         /// <summary>移除指令后的撤销回调与倒计时（按钮就地显示「3s 撤销」）。</summary>
         private Action _pendingInstructionUndo;
@@ -65,6 +69,8 @@ namespace PathwinderMgt.Views
         private void OnLanguageChanged()
         {
             if (_p != null) RefreshManagedState();
+            RefreshVerifySummary();
+            RenderVirtGuide();
         }
 
         /// <summary>
@@ -94,39 +100,57 @@ namespace PathwinderMgt.Views
         // ---------------- 数据占用（T3）/ 诊断（T2）----------------
 
         private long _dataSizeBytes = -1;
+        private bool _refreshingDataSize; // 防重入锁
 
         private async void ProgramWindow_Loaded(object sender, RoutedEventArgs e) => await RefreshDataSizeAsync();
+
+        private async void BtnRefreshData_Click(object sender, RoutedEventArgs e)
+        {
+            if (_refreshingDataSize) return;
+            await RefreshDataSizeAsync();
+        }
 
         /// <summary>后台统计本程序普通规则目标目录的合计体积（排除规则不参与）。</summary>
         private async Task RefreshDataSizeAsync()
         {
-            var dirs = DataVolume.TargetDirs(_p);
-            if (dirs.Count == 0)
-            {
-                _dataSizeBytes = 0;
-                TxtDataSize.Text = Loc.T("L_Prog_DataSizeUnknown");
-                return;
-            }
-            // 有缓存就立刻显示旧值，同时后台重新统计（搬迁/清空后缓存会失效）
-            if (DataVolume.TryGetCachedSize(dirs, out long cached))
-            {
-                _dataSizeBytes = cached;
-                TxtDataSize.Text = Loc.T("L_Prog_DataSize", DataVolume.FormatSize(cached));
-            }
-            else
-            {
-                TxtDataSize.Text = Loc.T("L_Prog_DataSizeMeasuring");
-            }
+            if (_refreshingDataSize) return;
+            _refreshingDataSize = true;
+            BtnRefreshData.IsEnabled = false;
             try
             {
-                _dataSizeBytes = await DataVolume.MeasureCachedAsync(dirs, TimeSpan.FromSeconds(15));
-                TxtDataSize.Text = Loc.T("L_Prog_DataSize", DataVolume.FormatSize(_dataSizeBytes));
+                var dirs = DataVolume.TargetDirs(_p);
+                if (dirs.Count == 0)
+                {
+                    _dataSizeBytes = 0;
+                    TxtDataSize.Text = Loc.T("L_Prog_DataSizeUnknown");
+                    return;
+                }
+                // 有缓存就立刻显示旧值，同时后台重新统计（搬迁/清空后缓存会失效）
+                if (DataVolume.TryGetCachedSize(dirs, out long cached))
+                {
+                    _dataSizeBytes = cached;
+                    TxtDataSize.Text = Loc.T("L_Prog_DataSize", DataVolume.FormatSize(cached));
+                }
+                else
+                {
+                    TxtDataSize.Text = Loc.T("L_Prog_DataSizeMeasuring");
+                }
+                try
+                {
+                    _dataSizeBytes = await DataVolume.MeasureCachedAsync(dirs, TimeSpan.FromSeconds(15));
+                    TxtDataSize.Text = Loc.T("L_Prog_DataSize", DataVolume.FormatSize(_dataSizeBytes));
+                }
+                catch (Exception ex)
+                {
+                    _dataSizeBytes = -1;
+                    TxtDataSize.Text = Loc.T("L_Prog_DataSizeUnknown");
+                    _service.Log.Warn($"统计数据体积失败：{ex.Message}");
+                }
             }
-            catch (Exception ex)
+            finally
             {
-                _dataSizeBytes = -1;
-                TxtDataSize.Text = Loc.T("L_Prog_DataSizeUnknown");
-                _service.Log.Warn($"统计数据体积失败：{ex.Message}");
+                _refreshingDataSize = false;
+                BtnRefreshData.IsEnabled = true;
             }
         }
 
@@ -178,6 +202,9 @@ namespace PathwinderMgt.Views
                         }
                         catch (Exception ex)
                         {
+                            // Directory.Delete(dir, true) 是全有或全无，一个文件被占用就整体失败。
+                            // 资源管理器有时能成功是因为它用 SHFileOperation，对占用文件处理更宽松。
+                            // 这里让用户决定：关掉目标程序再试，或手动清理。
                             Log.Warn($"清理规则目标目录失败：{dir}：{ex.Message}");
                             errors.Add($"{dir}：{ex.Message}");
                         }
@@ -253,6 +280,8 @@ namespace PathwinderMgt.Views
 
             ChkHookshotLog.IsChecked = p.HookshotLogEnabled;
             ChkExcluded.IsChecked = p.Excluded;
+            LoadVirtualDevice(p);
+            InitVirtGuide();
 
             // 自定义状态：任一规则带独立模式。自定义时跳过 ini 程序级回填
             //（各节模式可能不同，回填会把程序级错改成首节模式，且不应触发补写）
@@ -334,8 +363,8 @@ namespace PathwinderMgt.Views
         {
             bool custom = _p.OverrideRules.Any(r => r.RedirectMode != null);
             var panel = new RulesPanel(_p.OverrideRules, custom, () => _p.RedirectMode,
-                ruleName => ConfigManager.ComputeDefaultTargetDir(_p.DisplayName, _p.Id, ruleName),
-                () => ConfigManager.ProgramDataDir(_p.DisplayName, _p.Id));
+                ruleName => ConfigManager.ComputeDefaultTargetDir(_p, ruleName),
+                () => DataVolume.ProgramDataRoot(_p));
             _rulesPanel = panel;
             // 删除规则（按钮或 Delete 键）后提供 5 秒撤销
             // 规则删除后的撤销显示在「规则」标题栏右侧（3 秒倒计时）
@@ -563,6 +592,557 @@ namespace PathwinderMgt.Views
             _p.Excluded = excluded;
             ConfigManager.Save(_cfg);
             RefreshManagedState();
+        }
+
+        // ---------------- 虚拟设备 ----------------
+
+        private System.Windows.Threading.DispatcherTimer _autoSaveTimer;
+
+        /// <summary>从 ProgramEntry.VirtualDevice 填充 UI 控件；没有配置时默认收起并清空。
+        /// 加载阶段瞬时定位展开/收起状态，不播放动画（避免窗口初次显示时跳动）。</summary>
+        private void LoadVirtualDevice(ProgramEntry p)
+        {
+            var vd = p.VirtualDevice;
+            bool enabled = vd?.Enabled == true;
+            ChkVirtualEnable.IsChecked = enabled;
+
+            // 清除可能残留的动画，恢复 Auto 高度，瞬时设置可见性
+            AccordionHost.BeginAnimation(FrameworkElement.HeightProperty, null);
+            AccordionHost.ClearValue(FrameworkElement.HeightProperty);
+            AccordionHost.BeginAnimation(UIElement.OpacityProperty, null);
+            AccordionHost.Opacity = enabled ? 1 : 0;
+            AccordionHost.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+
+            foreach (var tb in new[] { TxtVirtMachineGuid, TxtVirtComputerName, TxtVirtMac, TxtVirtDiskSerial, TxtVirtDomain })
+                tb.IsEnabled = enabled;
+
+            TxtVirtMachineGuid.Text = vd?.MachineGuid ?? "";
+            TxtVirtComputerName.Text = vd?.ComputerName ?? "";
+            TxtVirtMac.Text = vd?.MacAddress ?? "";
+            TxtVirtDiskSerial.Text = vd?.DiskSerial ?? "";
+            TxtVirtDomain.Text = vd?.Domain ?? "";
+
+            // 恢复上次验证结果快照（无快照则保持默认空心圆）
+            ResetVerifyStates();
+            if (!string.IsNullOrEmpty(vd?.VerifySnapshot))
+            {
+                var snap = DeserializeVerifySnapshot(vd.VerifySnapshot);
+                if (snap != null)
+                    ApplyVerifyResultInstant(snap);
+            }
+        }
+
+        /// <summary>快照格式：每状态 0/1/2 (Unconfigured/Passed/NotDetected) 用逗号分隔，末位带日志数，如 "1,2,1,0,2,5"。</summary>
+        private static string SerializeVerifySnapshot(VirtVerifyResult r) =>
+            $"{(int)r.MachineGuid},{(int)r.ComputerName},{(int)r.MacAddress},{(int)r.DiskSerial},{(int)r.Domain},{r.LogFilesScanned}";
+
+        private static VirtVerifyResult DeserializeVerifySnapshot(string snap)
+        {
+            if (string.IsNullOrWhiteSpace(snap)) return null;
+            var parts = snap.Split(',');
+            // 兼容：老版本 5 项（无 Domain），新版本 6 项（有 Domain）
+            if (parts.Length != 5 && parts.Length != 6) return null;
+            try
+            {
+                var r = new VirtVerifyResult
+                {
+                    MachineGuid = (VirtVerifyState)int.Parse(parts[0]),
+                    ComputerName = (VirtVerifyState)int.Parse(parts[1]),
+                    MacAddress = (VirtVerifyState)int.Parse(parts[2]),
+                    DiskSerial = (VirtVerifyState)int.Parse(parts[3]),
+                    Domain = parts.Length >= 6 ? (VirtVerifyState)int.Parse(parts[4]) : VirtVerifyState.Unconfigured,
+                    LogFilesScanned = int.Parse(parts[parts.Length >= 6 ? 5 : 4])
+                };
+                return r;
+            }
+            catch { return null; }
+        }
+
+        /// <summary>非动画式渲染（详情页重开恢复快照时使用，避免弹入动画闪烁）。</summary>
+        private void ApplyVerifyResultInstant(VirtVerifyResult r)
+        {
+            _lastVerifyResult = r;
+            SetCircleState(CircleMachineGuid, FillMachineGuid, GlyphMachineGuid, ScaleMachineGuid, r.MachineGuid);
+            SetCircleState(CircleComputerName, FillComputerName, GlyphComputerName, ScaleComputerName, r.ComputerName);
+            SetCircleState(CircleMac, FillMac, GlyphMac, ScaleMac, r.MacAddress);
+            SetCircleState(CircleDiskSerial, FillDiskSerial, GlyphDiskSerial, ScaleDiskSerial, r.DiskSerial);
+            SetCircleState(CircleDomain, FillDomain, GlyphDomain, ScaleDomain, r.Domain);
+            RefreshVerifySummary();
+        }
+
+        /// <summary>手风琴展开/收起：高度 + 透明度过渡；展开完成后释放高度回 Auto，便于内容自适应。</summary>
+        private void AnimateAccordion(bool expand)
+        {
+            const int dur = 220;
+            if (expand)
+            {
+                AccordionHost.Visibility = Visibility.Visible;
+                AccordionHost.UpdateLayout();
+                AccordionHost.BeginAnimation(UIElement.OpacityProperty, null);
+                AccordionHost.Opacity = 0;
+
+                double availW = AccordionHost.ActualWidth;
+                if (availW <= 0) availW = ActualWidth;
+                PanelVirtualDevice.Measure(new Size(availW, double.PositiveInfinity));
+                double targetH = PanelVirtualDevice.DesiredSize.Height;
+
+                var hAnim = new DoubleAnimation(0, targetH, TimeSpan.FromMilliseconds(dur))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+                hAnim.Completed += (_, _) =>
+                {
+                    AccordionHost.BeginAnimation(FrameworkElement.HeightProperty, null);
+                    AccordionHost.ClearValue(FrameworkElement.HeightProperty);
+                };
+                var oAnim = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(dur));
+                AccordionHost.BeginAnimation(FrameworkElement.HeightProperty, hAnim);
+                AccordionHost.BeginAnimation(UIElement.OpacityProperty, oAnim);
+            }
+            else
+            {
+                AccordionHost.BeginAnimation(UIElement.OpacityProperty, null);
+                double fromH = AccordionHost.ActualHeight;
+                var hAnim = new DoubleAnimation(fromH, 0, TimeSpan.FromMilliseconds(dur))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn } };
+                hAnim.Completed += (_, _) =>
+                {
+                    AccordionHost.Visibility = Visibility.Collapsed;
+                    AccordionHost.BeginAnimation(FrameworkElement.HeightProperty, null);
+                };
+                var oAnim = new DoubleAnimation(AccordionHost.Opacity, 0, TimeSpan.FromMilliseconds(dur));
+                AccordionHost.BeginAnimation(FrameworkElement.HeightProperty, hAnim);
+                AccordionHost.BeginAnimation(UIElement.OpacityProperty, oAnim);
+            }
+        }
+
+        /// <summary>勾选/取消「使用虚拟设备」：平滑展开/收起配置区、启用/禁用输入框、状态变更立即保存。</summary>
+        private void ChkVirtualEnable_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_loading) return;
+            bool enabled = ChkVirtualEnable.IsChecked == true;
+            AnimateAccordion(enabled);
+            foreach (var tb in new[] { TxtVirtMachineGuid, TxtVirtComputerName, TxtVirtMac, TxtVirtDiskSerial, TxtVirtDomain })
+                tb.IsEnabled = enabled;
+
+            // 勾选状态变更立即保存（config.json + Pathwinder.ini 同步更新）
+            SaveVirtualDevice(discardContent: false);
+            // 配置变化后旧验证结果失效，重置指示器
+            ResetVerifyStates();
+        }
+
+        /// <summary>随机生成一套互洽的假指纹：GUID / 机器名 / MAC / 磁盘序号。</summary>
+        private void BtnVirtRandom_Click(object sender, RoutedEventArgs e)
+        {
+            var rng = System.Random.Shared;
+
+            // MachineGuid：标准 GUID 字符串
+            TxtVirtMachineGuid.Text = System.Guid.NewGuid().ToString();
+
+            // ComputerName：DESKTOP- + 8 位大写字母数字
+            const string alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+            var sb = new StringBuilder("DESKTOP-", 16);
+            for (int i = 0; i < 8; i++) sb.Append(alnum[rng.Next(alnum.Length)]);
+            TxtVirtComputerName.Text = sb.ToString();
+
+            // MAC 地址：6 组十六进制，冒号分隔
+            var macBytes = new byte[6];
+            rng.NextBytes(macBytes);
+            macBytes[0] = (byte)(macBytes[0] & 0xFE); // 最高位清零，确保单播
+            TxtVirtMac.Text = string.Join(":", macBytes.Select(b => b.ToString("X2")));
+
+            // 磁盘序列号：16 位随机十六进制
+            var diskBytes = new byte[8];
+            rng.NextBytes(diskBytes);
+            TxtVirtDiskSerial.Text = Convert.ToHexString(diskBytes);
+
+            // DNS 域名：8 位小写字母 + 常见内网后缀（如 kxmqzrta.local）
+            const string letters = "abcdefghijklmnopqrstuvwxyz";
+            var domain = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) domain.Append(letters[rng.Next(letters.Length)]);
+            string[] suffixes = { "local", "lan", "work", "net", "private", "corp" };
+            TxtVirtDomain.Text = domain.Append('.').Append(suffixes[rng.Next(suffixes.Length)]).ToString();
+
+            SaveVirtualDevice(discardContent: false);
+            ShowAutoSaveFeedback(TxtVirtDiskSerial);
+            ResetVerifyStates();
+        }
+
+        /// <summary>复制按钮：按 Tag 定位对应输入框，复制其文本到剪贴板。</summary>
+        private void BtnVirtCopy_Click(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn) return;
+            TextBox src = (btn.Tag as string) switch
+            {
+                "MachineGuid" => TxtVirtMachineGuid,
+                "ComputerName" => TxtVirtComputerName,
+                "MacAddress" => TxtVirtMac,
+                "DiskSerial" => TxtVirtDiskSerial,
+                "Domain" => TxtVirtDomain,
+                _ => null
+            };
+            if (src == null) return;
+            try { Clipboard.SetText(src.Text ?? ""); }
+            catch { /* 剪贴板被占用时静默忽略 */ }
+            ShowCopyFeedback();
+        }
+
+        /// <summary>输入框失焦：自动保存 + 浮现「✓ 已自动保存」+ 当前行边框主色高亮。</summary>
+        private void TxtVirt_LostFocus(object sender, RoutedEventArgs e)
+        {
+            if (_loading) return;
+            SaveVirtualDevice(discardContent: false);
+            ShowAutoSaveFeedback(sender as TextBox);
+            // 清焦点：先给当前行设 FocusVisualStyle={x:Null}（VirtInputRow 已有），
+            // 再显式清键盘焦点。用 Dispatcher 延迟确保 WPF 焦点状态在下一帧更新完成。
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                Keyboard.ClearFocus();
+            }), System.Windows.Threading.DispatcherPriority.Input);
+        }
+
+        /// <summary>显示自动保存反馈：文字浮现，并把所编辑行的边框瞬时高亮为主色。</summary>
+        private void ShowAutoSaveFeedback(TextBox tb)
+        {
+            TxtVirtAutoSave.SetResourceReference(TextBlock.TextProperty, "L_Prog_VirtAutoSaved");
+            TxtVirtAutoSave.Visibility = Visibility.Visible;
+            TxtVirtAutoSave.BeginAnimation(UIElement.OpacityProperty, null);
+            TxtVirtAutoSave.Opacity = 1;
+
+            // 定位所编辑行（TextBox → Grid → Border），边框主色高亮，2s 后还原
+            if (tb?.Parent is Grid g && g.Parent is Border row)
+                row.BorderBrush = TBrush("Accent");
+            StartAutoSaveTimer();
+        }
+
+        private void ShowCopyFeedback()
+        {
+            TxtVirtAutoSave.Text = Loc.T("L_Prog_VirtCopied");
+            TxtVirtAutoSave.Visibility = Visibility.Visible;
+            TxtVirtAutoSave.BeginAnimation(UIElement.OpacityProperty, null);
+            TxtVirtAutoSave.Opacity = 1;
+            StartAutoSaveTimer();
+        }
+
+        /// <summary>2 秒后淡出反馈文字并还原所有行边框（同时把 Text 恢复为 DynamicResource 绑定）。</summary>
+        private void StartAutoSaveTimer()
+        {
+            _autoSaveTimer?.Stop();
+            _autoSaveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _autoSaveTimer.Tick += (_, _) =>
+            {
+                _autoSaveTimer.Stop();
+                var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
+                fade.Completed += (_, _) =>
+                {
+                    TxtVirtAutoSave.Visibility = Visibility.Collapsed;
+                    TxtVirtAutoSave.SetResourceReference(TextBlock.TextProperty, "L_Prog_VirtAutoSaved");
+                };
+                TxtVirtAutoSave.BeginAnimation(UIElement.OpacityProperty, fade);
+                foreach (var r in new[] { RowVirtMachineGuid, RowVirtComputerName, RowVirtMac, RowVirtDiskSerial, RowVirtDomain })
+                    r.ClearValue(Border.BorderBrushProperty);
+            };
+            _autoSaveTimer.Start();
+        }
+
+        private Brush TBrush(string key) => TryFindResource(key) as Brush;
+
+        /// <summary>收集 UI 字段保存到 ProgramEntry.VirtualDevice。
+        /// 取消勾选时保留 MachineGuid/ComputerName/Mac/DiskSerial 值，仅 Enabled=false。
+        /// 同时保留上次验证快照（VerifySnapshot），只有在 ResetVerifyStates / ChkVirtualEnable 关闭时才清除。</summary>
+        private void SaveVirtualDevice(bool discardContent)
+        {
+            bool enabled = ChkVirtualEnable.IsChecked == true;
+            string prevSnap = _p.VirtualDevice?.VerifySnapshot;
+
+            if (discardContent)
+            {
+                _p.VirtualDevice = null;
+            }
+            else
+            {
+                var vd = new VirtualDeviceSettings
+                {
+                    Enabled = enabled,
+                    MachineGuid = TxtVirtMachineGuid.Text.Trim(),
+                    ComputerName = TxtVirtComputerName.Text.Trim(),
+                    MacAddress = TxtVirtMac.Text.Trim(),
+                    DiskSerial = TxtVirtDiskSerial.Text.Trim(),
+                    Domain = TxtVirtDomain.Text.Trim(),
+                    VerifySnapshot = prevSnap  // 保留上次验证结果
+                };
+                _p.VirtualDevice = vd;
+            }
+
+            try
+            {
+                ConfigManager.Save(_cfg);
+
+                // 已受管的程序，立即刷新 Pathwinder.ini（内核 hook 读取）
+                string workDir = Path.Combine(AppPaths.RuntimeRoot, _p.Id);
+                if (Directory.Exists(workDir))
+                {
+                    try
+                    {
+                        IniWriter.Write(Path.Combine(workDir, "Pathwinder.ini"),
+                            _p.OverrideRules ?? new List<Rule>(),
+                            _p.RedirectMode,
+                            _p.VirtualDevice,
+                            _p.HookshotLogEnabled);
+                    }
+                    catch { /* ini 写失败不影响 config.json 保存 */ }
+                }
+            }
+            catch (Exception ex)
+            {
+                QuietMessageBox.Show(Loc.T("L_Prog_LogUpdateFailed", ex.Message), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+            }
+        }
+
+        // ---------------- 虚拟设备：首次使用引导（读完全部步骤后才显示「验证」） ----------------
+
+        private static readonly string[] VirtGuideTitleKeys =
+        {
+            "L_Prog_VirtGuideStep1Title", "L_Prog_VirtGuideStep2Title",
+            "L_Prog_VirtGuideStep3Title", "L_Prog_VirtGuideStep4Title"
+        };
+
+        private static readonly string[] VirtGuideBodyKeys =
+        {
+            "L_Prog_VirtGuideStep1Body", "L_Prog_VirtGuideStep2Body",
+            "L_Prog_VirtGuideStep3Body", "L_Prog_VirtGuideStep4Body"
+        };
+
+        private int _virtGuideStep;
+
+        /// <summary>按记录里的完成标记：未读完只显示引导，读完后只显示配置区与按钮。</summary>
+        private void InitVirtGuide()
+        {
+            bool done = _p.VirtualGuideDone;
+            VirtGuideCard.Visibility = done ? Visibility.Collapsed : Visibility.Visible;
+            VirtBodyPanel.Visibility = done ? Visibility.Visible : Visibility.Collapsed;
+            _virtGuideStep = 0;
+            RenderVirtGuide();
+        }
+
+        /// <summary>按当前步骤与语言刷新引导文案、步骤圆点与按钮状态。</summary>
+        private void RenderVirtGuide()
+        {
+            if (TxtVirtGuideStepTitle == null) return;
+            if (_virtGuideStep < 0) _virtGuideStep = 0;
+            if (_virtGuideStep > VirtGuideTitleKeys.Length - 1) _virtGuideStep = VirtGuideTitleKeys.Length - 1;
+
+            TxtVirtGuideStep.Text = Loc.T("L_Guide_Step", _virtGuideStep + 1, VirtGuideTitleKeys.Length);
+            TxtVirtGuideStepTitle.Text = Loc.T(VirtGuideTitleKeys[_virtGuideStep]);
+            TxtVirtGuideBody.Text = Loc.T(VirtGuideBodyKeys[_virtGuideStep]);
+            BtnVirtGuideBack.IsEnabled = _virtGuideStep > 0;
+            BtnVirtGuideNext.Content = Loc.T(_virtGuideStep == VirtGuideTitleKeys.Length - 1
+                ? "L_Prog_VirtGuideFinish" : "L_Guide_Next");
+            ApplyVirtGuideMarks();
+        }
+
+        /// <summary>步骤圆点：当前步用主色，其余置灰；用资源引用而非直接赋值，主题切换时自动跟随。</summary>
+        private void ApplyVirtGuideMarks()
+        {
+            var dots = new[] { BdVirtStep1, BdVirtStep2, BdVirtStep3, BdVirtStep4 };
+            var texts = new[] { TxtVirtStep1, TxtVirtStep2, TxtVirtStep3, TxtVirtStep4 };
+            for (int i = 0; i < dots.Length; i++)
+            {
+                bool active = i == _virtGuideStep;
+                dots[i].SetResourceReference(Border.BackgroundProperty, active ? "Accent" : "StatusIdleBg");
+                texts[i].SetResourceReference(TextBlock.ForegroundProperty, active ? "OnAccent" : "TextMuted");
+            }
+        }
+
+        private void BtnVirtGuideNext_Click(object sender, RoutedEventArgs e)
+        {
+            if (_virtGuideStep < VirtGuideTitleKeys.Length - 1)
+            {
+                _virtGuideStep++;
+                RenderVirtGuide();
+                return;
+            }
+
+            // 读完最后一步：记录完成，收起引导并放出全部配置与按钮
+            _p.VirtualGuideDone = true;
+            try { ConfigManager.Save(_cfg); } catch { /* 保存失败下次仍展示引导，不影响使用 */ }
+            VirtGuideCard.Visibility = Visibility.Collapsed;
+            VirtBodyPanel.Visibility = Visibility.Visible;
+        }
+
+        private void BtnVirtGuideBack_Click(object sender, RoutedEventArgs e)
+        {
+            if (_virtGuideStep == 0) return;
+            _virtGuideStep--;
+            RenderVirtGuide();
+        }
+
+        // ---------------- 虚拟设备验证（一键检查日志命中） ----------------
+
+        /// <summary>把 4 个验证状态指示器重置为默认空心圆（○），并清空汇总与缓存结果。</summary>
+        private void ResetVerifyStates()
+        {
+            _lastVerifyResult = null;
+            SetCircleState(CircleMachineGuid, FillMachineGuid, GlyphMachineGuid, ScaleMachineGuid, VirtVerifyState.Unconfigured);
+            SetCircleState(CircleComputerName, FillComputerName, GlyphComputerName, ScaleComputerName, VirtVerifyState.Unconfigured);
+            SetCircleState(CircleMac, FillMac, GlyphMac, ScaleMac, VirtVerifyState.Unconfigured);
+            SetCircleState(CircleDiskSerial, FillDiskSerial, GlyphDiskSerial, ScaleDiskSerial, VirtVerifyState.Unconfigured);
+            SetCircleState(CircleDomain, FillDomain, GlyphDomain, ScaleDomain, VirtVerifyState.Unconfigured);
+            TxtVirtVerifySummary.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>设置单个状态圆的外观：默认空心 / 通过（绿✓） / 失败（红✕）。
+        /// 注意：不能用 ClearValue 清 Stroke——XAML 里 DynamicResource 也是本地值，清掉会让圆圈消失；
+        /// 这里显式回灌默认值以保持主题跟随。</summary>
+        private void SetCircleState(Grid circle, Ellipse fill, TextBlock glyph, ScaleTransform scale, VirtVerifyState state)
+        {
+            StopPulse(circle);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = 1;
+            scale.ScaleY = 1;
+            switch (state)
+            {
+                case VirtVerifyState.Passed:
+                    fill.Fill = TBrush("Success");
+                    fill.Stroke = TBrush("Success");
+                    fill.StrokeThickness = 1.5;
+                    glyph.Text = "✓";
+                    break;
+                case VirtVerifyState.NotDetected:
+                    fill.Fill = TBrush("Danger");
+                    fill.Stroke = TBrush("Danger");
+                    fill.StrokeThickness = 1.5;
+                    glyph.Text = "✕";
+                    break;
+                default:
+                    fill.Fill = Brushes.Transparent;
+                    fill.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "BorderInput");
+                    fill.StrokeThickness = 1.5;
+                    glyph.Text = "";
+                    break;
+            }
+        }
+
+        /// <summary>验证中：空心圆 + 透明度脉冲循环，等待结果落定。</summary>
+        private void SetVerifying(Grid circle, Ellipse fill, TextBlock glyph)
+        {
+            fill.Fill = Brushes.Transparent;
+            fill.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "BorderInput");
+            fill.StrokeThickness = 1.5;
+            glyph.Text = "";
+            var pulse = new DoubleAnimation(0.35, 1, TimeSpan.FromMilliseconds(700))
+            { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever };
+            circle.BeginAnimation(UIElement.OpacityProperty, pulse);
+        }
+
+        private void StopPulse(Grid circle)
+        {
+            circle.BeginAnimation(UIElement.OpacityProperty, null);
+            circle.Opacity = 1;
+        }
+
+        /// <summary>结果落定时的弹入动画：从 0.4 缩放回弹到 1（轻微过冲）。</summary>
+        private void PopIn(ScaleTransform scale)
+        {
+            scale.ScaleX = 0.4;
+            scale.ScaleY = 0.4;
+            var sx = new DoubleAnimation(0.4, 1, TimeSpan.FromMilliseconds(300))
+            { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.5 } };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, sx.Clone());
+        }
+
+        /// <summary>验证按钮：保存当前值 → 前置检查 → 全部置「验证中」→ 后台扫描日志 → 错落（每 150ms）刷新指示器。</summary>
+        private async void BtnVirtVerify_Click(object sender, RoutedEventArgs e)
+        {
+            // 先保存当前编辑值，保证对比的是最新配置
+            SaveVirtualDevice(discardContent: false);
+
+            var vd = _p.VirtualDevice;
+            if (vd is not { Enabled: true } || vd.IsAllEmpty)
+            {
+                ResetVerifyStates();
+                QuietMessageBox.Show(Loc.T("L_Prog_VerifyEmpty"), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+                return;
+            }
+            if (!_p.HookshotLogEnabled)
+            {
+                ResetVerifyStates();
+                QuietMessageBox.Show(Loc.T("L_Prog_VerifyNeedLog"), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+                return;
+            }
+            if (!Directory.Exists(Path.Combine(AppPaths.RuntimeRoot, _p.Id)))
+            {
+                ResetVerifyStates();
+                QuietMessageBox.Show(Loc.T("L_Prog_VerifyNeedManaged"), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+                return;
+            }
+
+            // 先全部置为「验证中」脉冲态
+            SetVerifying(CircleMachineGuid, FillMachineGuid, GlyphMachineGuid);
+            SetVerifying(CircleComputerName, FillComputerName, GlyphComputerName);
+            SetVerifying(CircleMac, FillMac, GlyphMac);
+            SetVerifying(CircleDiskSerial, FillDiskSerial, GlyphDiskSerial);
+            SetVerifying(CircleDomain, FillDomain, GlyphDomain);
+            TxtVirtVerifySummary.Visibility = Visibility.Collapsed;
+
+            var result = await Task.Run(() => VirtualDeviceVerifier.Verify(_p));
+            await ApplyVerifyResultStaggered(result);
+        }
+
+        /// <summary>按 150ms 错落把结果逐个落到 4 个状态圆并播放弹入动画，最后重刷汇总。</summary>
+        private async Task ApplyVerifyResultStaggered(VirtVerifyResult result)
+        {
+            _lastVerifyResult = result;
+            var rows = new (Grid c, Ellipse f, TextBlock g, ScaleTransform s, VirtVerifyState st)[]
+            {
+                (CircleMachineGuid, FillMachineGuid, GlyphMachineGuid, ScaleMachineGuid, result.MachineGuid),
+                (CircleComputerName, FillComputerName, GlyphComputerName, ScaleComputerName, result.ComputerName),
+                (CircleMac, FillMac, GlyphMac, ScaleMac, result.MacAddress),
+                (CircleDiskSerial, FillDiskSerial, GlyphDiskSerial, ScaleDiskSerial, result.DiskSerial),
+                (CircleDomain, FillDomain, GlyphDomain, ScaleDomain, result.Domain),
+            };
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var r = rows[i];
+                SetCircleState(r.c, r.f, r.g, r.s, r.st);
+                if (r.st == VirtVerifyState.Passed || r.st == VirtVerifyState.NotDetected)
+                    PopIn(r.s);
+                if (i < rows.Length - 1) await Task.Delay(150);
+            }
+            RefreshVerifySummary();
+
+            // 把快照写入 ProgramEntry.VirtualDevice 并持久化 config.json
+            var vd = _p.VirtualDevice ?? new VirtualDeviceSettings();
+            vd.VerifySnapshot = SerializeVerifySnapshot(result);
+            _p.VirtualDevice = vd;
+            ConfigManager.Save(_cfg);
+        }
+
+        /// <summary>按当前语言重刷验证汇总文案（状态图标不随语言变化）；无结果时折叠以消除垂直留白。</summary>
+        private void RefreshVerifySummary()
+        {
+            var r = _lastVerifyResult;
+            if (r == null) { TxtVirtVerifySummary.Visibility = Visibility.Collapsed; return; }
+
+            if (r.LogFilesScanned == 0)
+            {
+                TxtVirtVerifySummary.Text = Loc.T("L_Prog_VerifyNoLogs");
+                TxtVirtVerifySummary.Visibility = Visibility.Visible;
+                return;
+            }
+
+            int configured = 0, passed = 0;
+            foreach (var s in new[] { r.MachineGuid, r.ComputerName, r.MacAddress, r.DiskSerial, r.Domain })
+            {
+                if (s != VirtVerifyState.Unconfigured) configured++;
+                if (s == VirtVerifyState.Passed) passed++;
+            }
+            TxtVirtVerifySummary.Text = Loc.T("L_Prog_VerifySummary", passed, configured, r.LogFilesScanned);
+            TxtVirtVerifySummary.Visibility = Visibility.Visible;
         }
 
         // ---------------- 添加 / 移除 / 启动 / 删除 ----------------

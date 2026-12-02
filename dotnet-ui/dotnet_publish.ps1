@@ -119,6 +119,36 @@ Remove-Item -Recurse -Force .\output -ErrorAction SilentlyContinue
 & $dotnet publish ".\PathwinderMgt.csproj" -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o publish
 if ($LASTEXITCODE -ne 0) { Write-Error "dotnet publish 失败，退出码 $LASTEXITCODE，已中止打包"; exit $LASTEXITCODE }
 
+# 瘦身：WPF 自包含发布会把整个 Microsoft.WindowsDesktop.App 运行时拷过来，其中同时包含
+# WinForms 及其设计器程序集。本项目对 System.Windows.Forms 零引用，这些文件不会被加载，
+# 删除后不影响运行（约省 21.6 MB）。若将来引入 WinForms/设计器 API，需从名单中移除对应项。
+$winFormsAssemblies = @(
+    'System.Windows.Forms.dll',
+    'System.Windows.Forms.Design.dll',
+    'System.Windows.Forms.Primitives.dll',
+    'System.Windows.Forms.Design.Editors.dll',
+    'Microsoft.VisualBasic.Forms.dll',
+    'WindowsFormsIntegration.dll',
+    'System.Design.dll',
+    'System.Drawing.Design.dll',
+    'Accessibility.dll'
+)
+$publishDir = Join-Path $PSScriptRoot 'publish'
+$removedBytes = 0
+$removedCount = 0
+foreach ($name in $winFormsAssemblies) {
+    $path = Join-Path $publishDir $name
+    if (Test-Path $path) {
+        $removedBytes += (Get-Item $path).Length
+        Remove-Item $path -Force
+        $removedCount++
+    }
+}
+Write-Host ("已移除未使用的 WinForms 程序集 {0} 个，共 {1:N1} MB" -f $removedCount, ($removedBytes / 1MB))
+
+$publishSize = (Get-ChildItem $publishDir -Recurse -File | Measure-Object Length -Sum).Sum
+Write-Host ("publish 目录体积：{0:N1} MB" -f ($publishSize / 1MB))
+
 & $iscc "/DManagerVersion=$managerVersion" $iss
 if ($LASTEXITCODE -ne 0) { Write-Error "ISCC 编译安装包失败，退出码 $LASTEXITCODE"; exit $LASTEXITCODE }
 

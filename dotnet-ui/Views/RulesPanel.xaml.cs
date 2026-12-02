@@ -232,7 +232,7 @@ namespace PathwinderMgt.Views
 
         // ---------------- 即时校验（U5）----------------
 
-        /// <summary>显示固定的目标路径前缀；过长时只显示尾部（…\data\程序名\），完整路径放提示里。</summary>
+        /// <summary>显示固定的目标路径前缀；过长时只显示尾部（…\data\程序ID\），完整路径放提示里。</summary>
         private void SetTargetPrefix()
         {
             string root = DataRoot;

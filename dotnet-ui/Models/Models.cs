@@ -68,14 +68,28 @@ namespace PathwinderMgt.Models
         public List<Rule> OverrideRules { get; set; } = new();
         public string Architecture { get; set; } = X64;
 
-        /// <summary>是否开启 Hookshot 诊断日志（默认关闭，LogLevel=0；开启时 LogLevel=5（最大级别），用于排查子进程授权）。</summary>
+        /// <summary>是否同时开启 Hookshot 与 Pathwinder 诊断日志（默认关闭；开启时两者均为 LogLevel=5）。</summary>
         public bool HookshotLogEnabled { get; set; } = false;
 
         /// <summary>标记为"不管理"：主列表仅保留详情入口，全部添加/全部移除/删除全部记录等批量操作自动跳过。</summary>
         public bool Excluded { get; set; } = false;
 
+        /// <summary>虚拟设备指纹：启用后 Pathwinder 内核 hook 会拦截相关 API 返回这里配置的值。
+        /// 空字符串表示"该项不伪装"，仅设置的字段会被 hook 替换。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public VirtualDeviceSettings VirtualDevice { get; set; }
+
+        /// <summary>是否已读完虚拟设备验证的首次引导；为 true 后才显示「验证」按钮。</summary>
+        public bool VirtualGuideDone { get; set; }
+
         /// <summary>是否为拷贝生成的记录（拷贝功能文档）：落点快捷方式是拷贝时生成的副本，删除记录时直接删除该文件，不恢复备份。</summary>
         public bool IsCopy { get; set; } = false;
+
+        /// <summary>
+        /// 程序数据根目录（绝对路径）。新建记录为 data\&lt;Id&gt;，不再随快捷方式名称变化；
+        /// 旧配置在 Normalize 中按现有规则目标推断补齐，迁移到 data\&lt;Id&gt; 后更新。
+        /// </summary>
+        public string DataRoot { get; set; } = "";
 
         /// <summary>程序 ID = SHA256(原 exe 完整路径) 取前 16 位十六进制（文档 5.1.2）</summary>
         public static string ComputeId(string exeFullPath)
@@ -83,6 +97,49 @@ namespace PathwinderMgt.Models
             byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(exeFullPath.Trim()));
             return Convert.ToHexString(hash).Substring(0, 16).ToLowerInvariant();
         }
+    }
+
+    /// <summary>虚拟设备指纹配置：启用后写入 Pathwinder.ini，由内核 hook 在运行时替换真实值。
+    /// 空值 / null 表示该项不伪装；全部为空值 = 等同于未启用。</summary>
+    public class VirtualDeviceSettings
+    {
+        /// <summary>是否启用虚拟设备（全部字段仍为空时保存时自动归零为 null）。</summary>
+        public bool Enabled { get; set; }
+
+        /// <summary>HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid 注册表值。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string MachineGuid { get; set; }
+
+        /// <summary>ComputerHardwareId 注册表值 / GetComputerNameExW 返回的机器名。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string ComputerName { get; set; }
+
+        /// <summary>网卡 MAC 地址（格式 XX:XX:XX:XX:XX:XX）。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string MacAddress { get; set; }
+
+        /// <summary>磁盘序列号（DeviceIoControl IOCTL_STORAGE_QUERY_PROPERTY 返回值）。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string DiskSerial { get; set; }
+
+        /// <summary>DNS 域名（GetComputerNameExW 的 ComputerNameDnsDomain/PhysicalDnsDomain）。
+        /// 独立于 ComputerName，用于区分主机名和域名（如 home.local vs DESKTOP-WK4LTS91）。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string Domain { get; set; }
+
+        /// <summary>上次虚拟设备验证结果快照：5 个状态 + 扫描日志数。
+        /// 字符串化存储（状态码 / 逗号分隔），不影响 Pathwinder.ini，仅用于详情页重开时恢复圆圈状态。
+        /// null 或空字符串表示"从未验证"。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string VerifySnapshot { get; set; }
+
+        /// <summary>返回 true 表示所有字段全空，可以安全地归零为 null。</summary>
+        public bool IsAllEmpty =>
+            string.IsNullOrWhiteSpace(MachineGuid) &&
+            string.IsNullOrWhiteSpace(ComputerName) &&
+            string.IsNullOrWhiteSpace(MacAddress) &&
+            string.IsNullOrWhiteSpace(DiskSerial) &&
+            string.IsNullOrWhiteSpace(Domain);
     }
 
     public class Settings

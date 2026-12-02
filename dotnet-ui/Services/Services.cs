@@ -77,6 +77,22 @@ namespace PathwinderMgt.Services
         [DllImport("kernel32.dll", SetLastError = true)]
         public static extern bool CloseHandle(IntPtr hObject);
 
+        /// <summary>替换目标文件。与 MoveFileEx + MOVEFILE_REPLACE_EXISTING 的关键区别：
+        /// ReplaceFile 不需要先 DeleteFile 目标，因此目标即使被其他进程 LoadLibrary 映射也能成功。
+        /// 这是 Windows 专为"替换正在被使用的文件"设计的 API。</summary>
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ReplaceFile(
+            string lpReplacedFileName,
+            string lpReplacementFileName,
+            IntPtr lpBackupFileName,
+            int dwReplaceFlags,
+            IntPtr lpExclude,
+            IntPtr lpReserved);
+
+        public const int ReplaceFileIgnoreMergeErrors = 0x00000002;
+        public const int ReplaceFileIgnoreAclErrors  = 0x00000004;
+
         public const long InvalidHandleValue = -1;
         public const uint FileReadAttributes = 0x0080;
         public const uint FileShareRead = 0x00000001;
@@ -155,19 +171,13 @@ namespace PathwinderMgt.Services
 
     public static class HardLinkHelper
     {
-        /// <summary>创建硬链接；失败抛 PW002（payload 与 runtime 天然同盘，不做复制兜底以免绕过断链检测）。</summary>
+        /// <summary>创建硬链接；失败抛 PW002。调用方负责处理"目标已存在且被占用"的情况（ReplaceWithHardLink 有 4 次退避重试）。</summary>
         public static void Create(string source, string target)
         {
             if (!File.Exists(source))
                 throw new PwException(PwCode.HardLinkFailed, $"payload 中缺少源文件：{Path.GetFileName(source)}");
-            if (File.Exists(target))
-            {
-                try { File.Delete(target); }
-                catch (Exception ex)
-                {
-                    throw new PwException(PwCode.HardLinkFailed, $"无法覆盖已存在的文件：{ex.Message}");
-                }
-            }
+            // 注意：不在这里 File.Delete(target) —— 交给 ReplaceWithHardLink 用 File.Move(new, old, overwrite:true)
+            // 原子覆盖，避免"删了之后 CreateHardLinkW 又失败"的空窗；并且 File.Move 的失败会进入其 4 次重试路径。
             string dir = Path.GetDirectoryName(target);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
@@ -747,11 +757,13 @@ namespace PathwinderMgt.Services
     public static class IniWriter
     {
         /// <param name="redirectMode">程序级重定向模式（ProgramEntry.RedirectMode*），规则未设独立模式时使用；Simple 省略该行（内核缺省即 Simple）。</param>
-        public static void Write(string iniPath, List<Rule> rules, string redirectMode)
+        /// <param name="virtualDevice">虚拟设备指纹配置；非 null 且 Enabled=true 时在 ini 中追加 [VirtualDevice] 节。</param>
+        public static void Write(string iniPath, List<Rule> rules, string redirectMode,
+            VirtualDeviceSettings virtualDevice = null, bool diagnosticLogEnabled = false)
         {
             try
             {
-                File.WriteAllText(iniPath, Build(rules, redirectMode));
+                File.WriteAllText(iniPath, Build(rules, redirectMode, virtualDevice, diagnosticLogEnabled));
             }
             catch (Exception ex)
             {
@@ -761,9 +773,15 @@ namespace PathwinderMgt.Services
         }
 
         /// <summary>生成 ini 文本（写入与实际内容比对/诊断共用同一份生成逻辑）。</summary>
-        public static string Build(List<Rule> rules, string redirectMode)
+        public static string Build(List<Rule> rules, string redirectMode,
+            VirtualDeviceSettings virtualDevice = null, bool diagnosticLogEnabled = false)
         {
             var sb = new StringBuilder();
+            if (diagnosticLogEnabled)
+            {
+                sb.AppendLine("LogLevel = 5");
+                sb.AppendLine();
+            }
             if (rules != null)
             {
                 foreach (var r in rules)
@@ -797,6 +815,24 @@ namespace PathwinderMgt.Services
                     sb.AppendLine();
                 }
             }
+
+            // 虚拟设备指纹配置：启用且至少一项非空时写出节
+            if (virtualDevice != null && virtualDevice.Enabled && !virtualDevice.IsAllEmpty)
+            {
+                sb.AppendLine("[VirtualDevice]");
+                if (!string.IsNullOrWhiteSpace(virtualDevice.MachineGuid))
+                    sb.AppendLine($"MachineGuid = {virtualDevice.MachineGuid.Trim()}");
+                if (!string.IsNullOrWhiteSpace(virtualDevice.ComputerName))
+                    sb.AppendLine($"ComputerName = {virtualDevice.ComputerName.Trim()}");
+                if (!string.IsNullOrWhiteSpace(virtualDevice.MacAddress))
+                    sb.AppendLine($"MacAddress = {virtualDevice.MacAddress.Trim()}");
+                if (!string.IsNullOrWhiteSpace(virtualDevice.DiskSerial))
+                    sb.AppendLine($"DiskSerial = {virtualDevice.DiskSerial.Trim()}");
+                if (!string.IsNullOrWhiteSpace(virtualDevice.Domain))
+                    sb.AppendLine($"Domain = {virtualDevice.Domain.Trim()}");
+                sb.AppendLine();
+            }
+
             return sb.ToString();
         }
 

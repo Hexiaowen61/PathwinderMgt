@@ -130,6 +130,11 @@ namespace PathwinderMgt.Views
         private readonly UndoBar _undoBar;
         /// <summary>底部临时提示的恢复计时（提示显示 4 秒后回到「共 N 个程序」）。</summary>
         private System.Windows.Threading.DispatcherTimer _noticeTimer;
+        /// <summary>搜索输入防抖：停顿 180ms 后才重建过滤视图，避免逐字刷新列表造成卡顿。</summary>
+        private readonly System.Windows.Threading.DispatcherTimer _searchTimer = new()
+        {
+            Interval = TimeSpan.FromMilliseconds(180)
+        };
         private long _sandboxBytes = -1;       // -1=统计中，-2=统计失败，>=0=已统计字节数
         private string _kernelVersion;         // 已安装内核版本（找不到为 null）
 
@@ -140,6 +145,12 @@ namespace PathwinderMgt.Views
             LvPrograms.ItemsSource = Rows;
             _view = System.Windows.Data.CollectionViewSource.GetDefaultView(Rows);
             _view.Filter = FilterRow;
+            _searchTimer.Tick += (_, _) =>
+            {
+                _searchTimer.Stop();
+                RefreshFilterView();
+                UpdateStatusText();
+            };
             _undoBar = new UndoBar(UndoPanel, TxtUndo, BtnUndo, TxtUndoCountdown);
             Loaded += MainWindow_Loaded;
             ThemeManager.ThemeChanged += OnThemeChanged;
@@ -210,7 +221,13 @@ namespace PathwinderMgt.Views
 
             var notices = new List<string>(startup.Warnings);
             if (startup.ChildAuthAdded > 0)
-                notices.Add(Loc.T("L_Main_ChildAuthAdded", startup.ChildAuthAdded));
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine(Loc.T("L_Main_ChildAuthAdded", startup.ChildAuthAdded));
+                foreach (var p in startup.ChildAuthAddedPaths)
+                    sb.AppendLine($"  • {p}");
+                notices.Add(sb.ToString().TrimEnd());
+            }
             if (startup.ChildAuthFailed > 0)
                 notices.Add(Loc.T("L_Main_ChildAuthFailed", startup.ChildAuthFailed));
 
@@ -368,7 +385,7 @@ namespace PathwinderMgt.Views
                 string iniPath = Path.Combine(dir, "Pathwinder.ini");
                 if (!File.Exists(iniPath) || new FileInfo(iniPath).Length == 0)
                     reasons.Add(Loc.T("L_Status_ReasonIniMissing"));
-                else if (!SameIniText(File.ReadAllText(iniPath), IniWriter.Build(p.OverrideRules, p.RedirectMode)))
+                else if (!SameIniText(File.ReadAllText(iniPath), IniWriter.Build(p.OverrideRules, p.RedirectMode, p.VirtualDevice, p.HookshotLogEnabled)))
                     reasons.Add(Loc.T("L_Status_ReasonIniStale"));
 
                 string hookPath = Path.Combine(dir, "Hookshot.ini");
@@ -540,8 +557,9 @@ namespace PathwinderMgt.Views
             // 用 sender 取文本：InitializeComponent 期间字段可能尚未赋值
             _searchText = (sender as TextBox)?.Text?.Trim() ?? "";
             UpdateSearchHint();
-            RefreshFilterView();
-            UpdateStatusText();
+            // 输入过程中不立即重建列表：停顿后再过滤，长列表逐字输入才不卡
+            _searchTimer.Stop();
+            _searchTimer.Start();
         }
 
         private void TxtSearch_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) => UpdateSearchHint();
@@ -1272,7 +1290,14 @@ namespace PathwinderMgt.Views
             try
             {
                 // 清理/扫描放到后台线程，UI 线程保持响应，图标才能持续旋转
-                var result = await Task.Run(() => CleanupManager.Run(_cfg));
+                var result = await Task.Run(() =>
+                {
+                    var cleanup = CleanupManager.Run(_cfg);
+                    // 快捷方式改名后按 Id 重连；旧名称数据目录一并迁移到 data\<Id>
+                    _service.RunMaintenance();
+                    _service.SyncChildProcessAuth();
+                    return cleanup;
+                });
                 ConfigManager.Save(_cfg);
                 RefreshRows();
                 if (_cfg.Settings.LastCleanupTime is DateTime t)

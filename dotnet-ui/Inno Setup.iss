@@ -31,7 +31,7 @@ AppSupportURL=https://github.com/
 AppUpdatesURL=https://github.com/
 
 ; 默认安装目录：免管理员安装时 {autopf} = %LocalAppData%\Programs
-DefaultDirName={autopf}\PathwinderManager
+DefaultDirName={code:GetDefaultDir}
 DefaultGroupName=Pathwinder管理器
 
 ; 安装包输出
@@ -185,8 +185,15 @@ begin
   end;
 end;
 
-// 列出仍在运行的管理器进程（tasklist 的 CSV 行）。没有任何实例时返回空数组。
-// 用进程列表而不是互斥量判断：既决定是否显示提示页，也用来展示进程名与 PID。
+// 是否真的有管理器实例在运行：以单实例互斥量为准。
+// 不能用 tasklist 的进程列表判断：进程被强杀后内核对象可能残留（内存 0 K、状态 Unknown），
+// tasklist 仍会列出该 PID，但此时互斥量早已释放。用进程列表判断会导致提示页永不消失、安装无法继续。
+function ManagerRunning(): Boolean;
+begin
+  Result := CheckForMutexes(AppMutexNames);
+end;
+
+// 列出的只是“看起来在运行”的进程；内存为 0 K 的残留进程对象要跳过
 function ListRunningManager(): TArrayOfString;
 var
   ResultCode: Integer;
@@ -194,6 +201,7 @@ var
   Raw: TArrayOfString;
   I: Integer;
   Line: String;
+  MemUsage: String;
 begin
   SetArrayLength(Result, 0);
 
@@ -212,6 +220,10 @@ begin
     Line := Trim(Raw[I]);
     if (Length(Line) > 0) and (Line[1] = '"') then
     begin
+      MemUsage := Trim(CsvField(Line, 4));
+      // 已终止但对象未回收的进程内存显示为 0 K，不属于需要关闭的程序
+      if (MemUsage = '0 K') or (MemUsage = '0') then Continue;
+
       SetArrayLength(Result, GetArrayLength(Result) + 1);
       Result[GetArrayLength(Result) - 1] := Line;
     end;
@@ -257,12 +269,12 @@ begin
     TerminateApp();
 end;
 
-// 没有正在运行的管理器时跳过该提示页
+// 没有正在运行的管理器时跳过该提示页（以互斥量为准，残留进程对象不算）
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   Result := False;
   if PageID = BlockedPage.ID then
-    Result := GetArrayLength(ListRunningManager()) = 0;
+    Result := not ManagerRunning();
 end;
 
 // 进入提示页时刷新列表（例如用户从“上一步”返回）
@@ -272,15 +284,17 @@ begin
     RefreshBlockedList();
 end;
 
-// 在提示页点“下一步”：再尝试一次静默关闭；仍有关不掉的实例则留在本页并刷新列表
+// 在提示页点“下一步”：互斥量不存在说明没有真实实例，直接放行；
+// 仍存在则再尝试一次静默关闭，关不掉才留在本页并刷新列表
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
   if CurPageID = BlockedPage.ID then
   begin
-    if CheckForMutexes(AppMutexNames) then
-      TerminateApp();
-    if GetArrayLength(ListRunningManager()) > 0 then
+    if not ManagerRunning() then Exit;
+
+    TerminateApp();
+    if ManagerRunning() then
     begin
       RefreshBlockedList();
       Result := False;
@@ -304,4 +318,13 @@ begin
       Exit;
     end;
   end;
+end;
+
+{ 默认安装目录：存在 D 盘时优先装到 D:\APP\PathwinderManager，否则沿用 autopf\PathwinderManager }
+function GetDefaultDir(Param: String): String;
+begin
+  if DirExists('D:\') then
+    Result := 'D:\APP\PathwinderManager'
+  else
+    Result := ExpandConstant('{autopf}\PathwinderManager');
 end;

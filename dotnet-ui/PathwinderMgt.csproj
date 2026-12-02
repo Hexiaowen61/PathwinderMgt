@@ -12,6 +12,15 @@
     <Version>1.0.8</Version>
     <!-- exe 文件图标（资源管理器/任务栏/安装包卸载入口显示的就是它） -->
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <!-- 瘦身：框架本地化资源只保留中文，避免发布时带出 13 个卫星语言目录（约 15.6 MB）；
+         界面语言由 Loc.cs 自行处理，与此无关 -->
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <!-- 瘦身：Release 发布不生成 PDB（调试版保留，便于排查） -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>

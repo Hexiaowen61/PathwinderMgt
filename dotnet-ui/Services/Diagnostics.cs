@@ -154,7 +154,7 @@ namespace PathwinderMgt.Services
 
                 if (!File.Exists(iniPath) || new FileInfo(iniPath).Length == 0)
                     problems.Add(Loc.T("L_Prog_DiagIniMissing", "Pathwinder.ini"));
-                else if (!SameIniContent(File.ReadAllText(iniPath), IniWriter.Build(rules, p.RedirectMode)))
+                else if (!SameIniContent(File.ReadAllText(iniPath), IniWriter.Build(rules, p.RedirectMode, p.VirtualDevice, p.HookshotLogEnabled)))
                     problems.Add(Loc.T("L_Prog_DiagIniStale", "Pathwinder.ini"));
 
                 if (!File.Exists(hookPath) || new FileInfo(hookPath).Length == 0)

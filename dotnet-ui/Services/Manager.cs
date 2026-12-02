@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using PathwinderMgt.Models;
@@ -21,6 +22,7 @@ namespace PathwinderMgt.Services
         public static string RuntimeRoot => Path.Combine(AppDir, "runtime");
         public static string BackupRoot => Path.Combine(AppDir, "backups");
         public static string LogDir => Path.Combine(AppDir, "logs");
+        public static string HookshotLogDir => Path.Combine(LogDir, "hookshot");
         public static string ManagerLogPath => Path.Combine(LogDir, "manager.log");
         public static string CleanupLogPath => Path.Combine(LogDir, "cleanup.log");
 
@@ -34,6 +36,7 @@ namespace PathwinderMgt.Services
             TryCreateDir(RuntimeRoot);
             TryCreateDir(BackupRoot);
             TryCreateDir(LogDir);
+            TryCreateDir(HookshotLogDir);
         }
 
         private static void TryCreateDir(string dir)
@@ -163,11 +166,16 @@ namespace PathwinderMgt.Services
                               $"{string.Join("、", duplicates)}（共 {duplicates.Count} 条重复记录），" +
                               "其工作区规则将按保留项重新写入。");
 
+            // 数据根：已记录则沿用（改名不迁移），空值按现有规则目标/旧名称目录推断，最后回落 data\<Id>
+            foreach (var p in cfg.Programs)
+                if (string.IsNullOrWhiteSpace(p.DataRoot))
+                    p.DataRoot = DataVolume.InferDataRoot(p);
+
             EnsureBuiltInRule(cfg.GlobalRules);
             // 全局规则仅存于配置（模板）：程序没有规则时自动带入一条默认规则
             foreach (var p in cfg.Programs)
                 if (p.OverrideRules.Count == 0)
-                    p.OverrideRules = CreateDefaultOverrideRules(cfg, p.DisplayName, p.Id);
+                    p.OverrideRules = CreateDefaultOverrideRules(cfg, p);
         }
 
         /// <summary>校验快捷方式前缀：剔除文件系统非法字符与控制字符，超长截断，空/全空白回退默认值。</summary>
@@ -243,14 +251,14 @@ namespace PathwinderMgt.Services
         /// &lt;管理器 exe 所在目录&gt;\data\&lt;程序名&gt;\&lt;规则名&gt;（如 data\百度网盘\Users）；
         /// 每条规则独立子目录，避免规则之间目标重名/嵌套。路径按安装位置动态推导，不含任何固定盘符。
         /// </summary>
-        internal static List<Rule> CreateDefaultOverrideRules(AppConfig cfg, string displayName, string id)
+        internal static List<Rule> CreateDefaultOverrideRules(AppConfig cfg, ProgramEntry p)
         {
             var template = cfg.GlobalRules.FirstOrDefault(r => r.BuiltIn) ?? CreateBuiltInRule();
             var rule = template.Clone();
             rule.BuiltIn = false; // 程序私有规则，可编辑
             // 规则名取源目录最后一级（C:\Users → Users，C:\Users\39313 → 39313），目标目录同步使用该名字
             rule.Name = RuleNameFromOrigin(rule.OriginDirectory, rule.Name);
-            rule.TargetDirectory = DefaultTargetDir(displayName, id, rule.Name);
+            rule.TargetDirectory = DefaultTargetDir(p, rule.Name);
             return new List<Rule> { rule };
         }
 
@@ -268,27 +276,37 @@ namespace PathwinderMgt.Services
             return string.IsNullOrEmpty(fallback) ? null : fallback;
         }
 
-        internal static string DefaultTargetDir(string displayName, string id, string ruleName)
+        internal static string DefaultTargetDir(ProgramEntry p, string ruleName)
         {
-            string target = ComputeDefaultTargetDir(displayName, id, ruleName);
+            string target = ComputeDefaultTargetDir(p, ruleName);
             try { Directory.CreateDirectory(target); } catch { }
             return target;
         }
 
-        /// <summary>程序数据根目录：管理器目录\data\&lt;程序名&gt;（程序名含非法字符时回退为 id）。</summary>
-        internal static string ProgramDataDir(string displayName, string id)
+        /// <summary>程序数据根目录：管理器目录\data\&lt;程序 Id&gt;（与快捷方式名称解耦，改名不影响数据位置）。</summary>
+        internal static string ProgramDataDir(string id)
         {
-            string safe = string.Concat((displayName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
-            if (safe.Length == 0) safe = id;
+            string safe = string.Concat((id ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
+            if (safe.Length == 0) safe = "unknown";
             return Path.Combine(AppPaths.AppDir, "data", safe);
         }
 
-        /// <summary>计算（不创建）默认目标路径：管理器目录\data\&lt;程序名&gt;\&lt;规则名&gt;。</summary>
-        internal static string ComputeDefaultTargetDir(string displayName, string id, string ruleName)
+        /// <summary>计算（不创建）默认目标路径：程序数据根\&lt;规则名&gt;。</summary>
+        internal static string ComputeDefaultTargetDir(ProgramEntry p, string ruleName)
         {
             string safeRule = string.Concat((ruleName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
             if (safeRule.Length == 0) safeRule = "Users";
-            return Path.Combine(ProgramDataDir(displayName, id), safeRule);
+            string root = !string.IsNullOrWhiteSpace(p?.DataRoot)
+                ? p.DataRoot
+                : ProgramDataDir(p?.Id);
+            return Path.Combine(root, safeRule);
+        }
+
+        /// <summary>名称安全化（用于旧版 data\&lt;显示名&gt; 的兼容推断）。</summary>
+        internal static string SafeName(string displayName, string id)
+        {
+            string safe = string.Concat((displayName ?? "").Split(Path.GetInvalidFileNameChars())).Trim();
+            return safe.Length == 0 ? id : safe;
         }
 
         /// <summary>临时文件 + 原子替换（文档第 7 节并发保护）。</summary>
@@ -603,40 +621,92 @@ namespace PathwinderMgt.Services
                 pending.Add(file);
             }
 
-            IniWriter.Write(Path.Combine(dir, "Pathwinder.ini"), effectiveRules, p.RedirectMode);
+            IniWriter.Write(Path.Combine(dir, "Pathwinder.ini"), effectiveRules, p.RedirectMode, p.VirtualDevice, p.HookshotLogEnabled);
             WriteHookshotIni(dir, p.HookshotLogEnabled);
             LastPendingCount = pending.Count;
             return pending;
         }
         /// <summary>
         /// 把工作区里的内核文件换成指向 payload 的硬链接。
-        /// 先建临时硬链接（xxx.new），再用覆盖式改名原子替换，全程不删除旧文件，
-        /// 因此“旧文件被程序映射导致改名失败”时旧版仍然完整可用。
-        /// 退避重试：立即、300ms、300ms，最后再等 1 秒重试一次（应对杀软/索引的短时占用）；
-        /// 仍失败则写日志说明具体原因，由下次启动（程序已退出）自动替换。
+        /// 目标已存在：先建临时硬链接（xxx.new），再用覆盖式改名原子替换，全程不删除旧文件，
+        /// 因此“旧文件被程序映射导致改名失败”时旧版仍然完整可用；
+        /// 目标不存在（新建/重建工作区）：直接改名落位，不走 ReplaceFile。
+        /// 占用类错误退避重试：立即、300ms、300ms，最后再等 1 秒（应对杀软/索引的短时占用）；
+        /// 其它错误立即放弃；仍失败则写日志说明具体原因，由下次启动（程序已退出）自动替换。
         /// </summary>
         private static bool ReplaceWithHardLink(string source, string link)
         {
             string temp = link + ".new";
             string reason = "";
+            // 目标不存在（新建/重建工作区）时不能用 ReplaceFile：它要求被替换的文件已存在，
+            // 否则必然返回 ERROR_FILE_NOT_FOUND，并白白重试 4 次（约 1.9 秒/文件）。
+            bool targetExists = File.Exists(link);
             for (int attempt = 0; attempt < 4; attempt++)
             {
                 int wait = attempt switch { 0 => 0, 1 => 300, 2 => 300, _ => 1000 };
                 if (wait > 0) System.Threading.Thread.Sleep(wait);
+
+                // Step 1: 清理临时残留
+                try { if (File.Exists(temp)) File.Delete(temp); } catch (Exception ex)
+                {
+                    Log.Info($"  [Attempt {attempt + 1}] 清理临时 {Path.GetFileName(temp)} 失败: {ex.Message} (继续)");
+                }
+
+                // Step 2: CreateHardLinkW(source -> temp)
                 try
                 {
-                    if (File.Exists(temp)) File.Delete(temp); // 清理上次失败留下的残留
                     HardLinkHelper.Create(source, temp);
-                    File.Move(temp, link, true); // 目标存在时原子替换，不存在时直接改名
-                    return true;
+                }
+                catch (PwException pe)
+                {
+                    reason = $"CreateHardLinkW 失败: {pe.Message}";
+                    Log.Warn($"  [Attempt {attempt + 1}] {Path.GetFileName(link)}: {reason}");
+                    continue;
                 }
                 catch (Exception ex)
                 {
-                    reason = ex.Message;
-                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                    reason = $"CreateHardLinkW 失败 ({ex.GetType().Name}): {ex.Message}";
+                    Log.Warn($"  [Attempt {attempt + 1}] {Path.GetFileName(link)}: {reason}");
+                    continue;
                 }
+
+                // Step 3a: 目标缺失，直接改名落位（非覆盖），无需 ReplaceFile
+                if (!targetExists)
+                {
+                    try
+                    {
+                        File.Move(temp, link);
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        reason = $"File.Move 失败 ({ex.GetType().Name}): {ex.Message}";
+                        Log.Warn($"  [Attempt {attempt + 1}] {Path.GetFileName(link)}: {reason}");
+                        targetExists = File.Exists(link); // 可能被并发创建，下一轮改走 ReplaceFile
+                        continue;
+                    }
+                }
+
+                // Step 3b: ReplaceFile(link <- temp) — 原子替换, 目标被 LoadLibrary 映射也能成功
+                Marshal.SetLastPInvokeError(0);
+                bool ok = NativeMethods.ReplaceFile(link, temp, IntPtr.Zero,
+                    NativeMethods.ReplaceFileIgnoreMergeErrors | NativeMethods.ReplaceFileIgnoreAclErrors,
+                    IntPtr.Zero, IntPtr.Zero);
+                if (ok)
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                    return true;
+                }
+                int err = Marshal.GetLastWin32Error();
+                reason = $"ReplaceFile 失败 (Win32Error {err}) -> {Path.GetFileName(link)}";
+                Log.Warn($"  [Attempt {attempt + 1}] {reason}");
+
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+
+                // 只有占用类错误重试才有意义：32=共享冲突、33=锁冲突、5=拒绝访问
+                if (err != 32 && err != 33 && err != 5) break;
             }
-            Log.Warn($"工作区内核文件未能替换（旧版保留，程序退出后下次启动重试）：{link}：{reason}");
+            Log.Warn($"工作区内核文件未能写入（目标缺失且改名失败，或旧版被占用保留待下次启动重试）：{Path.GetFileName(link)}：{reason}");
             LastReplaceFailure = reason;
             return false;
         }
@@ -715,17 +785,35 @@ namespace PathwinderMgt.Services
             }
         }
 
-        /// <summary>仅更新工作区 Hookshot.ini 的 LogLevel（用户在详情页切换开关时调用，不重建工作区）。</summary>
+        /// <summary>仅更新工作区诊断日志级别（详情页开关立即生效，不重建工作区）。</summary>
         public static void SetHookshotLogLevel(ProgramEntry p)
         {
-            string ini = Path.Combine(AppPaths.WorkDir(p.Id), "Hookshot.ini");
-            if (!File.Exists(ini)) return; // 未添加指令，Prepare 时会按开关写入
-            string content = File.ReadAllText(ini);
+            string hookshotIni = Path.Combine(AppPaths.WorkDir(p.Id), "Hookshot.ini");
+            if (!File.Exists(hookshotIni)) return; // 未添加指令，Prepare 时会按开关写入
+            string content = File.ReadAllText(hookshotIni);
             string updated = System.Text.RegularExpressions.Regex.Replace(
                 content, @"(?m)^(\s*LogLevel\s*=\s*)\d\s*$",
                 "${1}" + (p.HookshotLogEnabled ? "5" : "0"));
             if (!string.Equals(updated, content, StringComparison.Ordinal))
-                File.WriteAllText(ini, updated);
+                File.WriteAllText(hookshotIni, updated);
+
+            string pathwinderIni = Path.Combine(AppPaths.WorkDir(p.Id), "Pathwinder.ini");
+            if (!File.Exists(pathwinderIni)) return;
+            content = File.ReadAllText(pathwinderIni);
+            var logLevelLine = new System.Text.RegularExpressions.Regex(
+                @"(?m)^[ \t]*LogLevel\s*=\s*\d+[ \t]*\r?\n?");
+            if (p.HookshotLogEnabled)
+            {
+                updated = logLevelLine.IsMatch(content)
+                    ? logLevelLine.Replace(content, "LogLevel = 5\r\n", 1)
+                    : "LogLevel = 5\r\n\r\n" + content;
+            }
+            else
+            {
+                updated = logLevelLine.Replace(content, "").TrimStart('\r', '\n');
+            }
+            if (!string.Equals(updated, content, StringComparison.Ordinal))
+                File.WriteAllText(pathwinderIni, updated);
         }
 
         /// <summary>
@@ -976,10 +1064,15 @@ namespace PathwinderMgt.Services
                 OriginalTarget = targetExe,
                 OriginalArguments = arguments ?? "",
                 OriginalWorkingDir = workingDir ?? "",
-                // 登记即带入默认规则（内置 AppData 模板 → 管理器目录\<程序名>）
-                OverrideRules = ConfigManager.CreateDefaultOverrideRules(_cfg, displayName, id),
-                Architecture = arch
+                // 新记录的数据根固定为 data\<Id>，此后改名不再影响数据位置
+                DataRoot = ConfigManager.ProgramDataDir(id),
+                Architecture = arch,
+                // 新登记记录默认勾选：诊断日志便于首次验证；虚拟设备默认可展开配置（空值时不写 ini 节）
+                HookshotLogEnabled = true,
+                VirtualDevice = new VirtualDeviceSettings { Enabled = true }
             };
+            // 登记即带入默认规则（内置模板 → data\<Id>\<规则名>）
+            entry.OverrideRules = ConfigManager.CreateDefaultOverrideRules(_cfg, entry);
             _cfg.Programs.Add(entry);
             Log.Info($"登记程序：{entry.DisplayName}（{id}，{arch}）→ {targetExe}");
             return entry;
@@ -1296,8 +1389,8 @@ namespace PathwinderMgt.Services
                 try { File.Delete(backup); } catch { }
             }
 
-            DeleteWorkspaceSafe(p.Id);
-
+            // 只撤销快捷方式改写，工作区保留：其中的内核文件都是指向 payload 的硬链接，不额外占盘，
+            // 保留下来的硬链接与 ini 让重新「添加指令」可以立即完成。工作区仅在「删除记录」时清理。
             Log.Info($"已移除指令：{p.DisplayName}（{p.Id}）");
             PathwinderMgt.Services.Log.Info($"移除指令：{p.DisplayName}（{p.Id}）");
         }
@@ -1457,7 +1550,6 @@ namespace PathwinderMgt.Services
         private void TryCreateAuthFile(ProgramEntry p)
         {
             EnsureAuthMarkers(p);
-            SyncChildProcessAuth();
         }
 
         /// <summary>
@@ -1474,7 +1566,7 @@ namespace PathwinderMgt.Services
             {
                 try
                 {
-                    if (!File.Exists(authFile)) File.WriteAllText(authFile, "");
+                    ChildProcessAuth.WriteAuthMarker(authFile, p, "Register");
                 }
                 catch (Exception ex)
                 {
@@ -1485,11 +1577,11 @@ namespace PathwinderMgt.Services
             // 多进程程序（Electron / Chromium 系）的子进程 exe 常放在安装目录的子目录里（如
             // 百度网盘的 module\BrowserEngine）。Hookshot 要求子进程 exe 所在目录也有 .hookshot
             // 才会注入；缺失时子进程不受重定向影响，数据会写回原路径（表现为“明明重定向了还是创建了”）。
-            TryAuthorizeChildDirectories(exeDir);
+            TryAuthorizeChildDirectories(exeDir, p);
         }
 
-        /// <summary>基于历史 Hookshot 日志，为上轮运行中被拒的子进程补授权（补后下次启动生效）。</summary>
-        private void SyncChildProcessAuth()
+        /// <summary>管理器启动及手动刷新时同步子进程授权，并清理归属本管理器的桌面诊断日志。</summary>
+        public void SyncChildProcessAuth()
         {
             var sync = ChildProcessAuth.SyncAll(_cfg.Programs, Log);
             if (sync.Added > 0)
@@ -1538,7 +1630,7 @@ namespace PathwinderMgt.Services
         /// 安装根目录的授权由 <see cref="TryCreateAuthFile"/> 处理，这里只覆盖子目录；
         /// 目录不可写时仅告警，不影响主进程授权。
         /// </summary>
-        private void TryAuthorizeChildDirectories(string installRoot)
+        private void TryAuthorizeChildDirectories(string installRoot, ProgramEntry program)
         {
             if (string.IsNullOrEmpty(installRoot) || !Directory.Exists(installRoot)) return;
             int created = 0;
@@ -1556,9 +1648,7 @@ namespace PathwinderMgt.Services
                     string authFile = Path.Combine(dir, ".hookshot");
                     try
                     {
-                        if (File.Exists(authFile)) continue;
-                        File.WriteAllText(authFile, "");
-                        created++;
+                        if (ChildProcessAuth.WriteAuthMarker(authFile, program, "ChildDir")) created++;
                     }
                     catch (Exception ex)
                     {
@@ -1572,6 +1662,162 @@ namespace PathwinderMgt.Services
             }
             if (created > 0)
                 Log.Info($"已为 {created} 个子进程目录补 Hookshot 授权，下次经快捷方式启动时生效");
+        }
+
+        /// <summary>
+        /// 快捷方式被手动改名后，按 Id 重新关联记录（文件名与 Id 无关，改的只是记录里的路径）。
+        /// 返回 true 表示已回写 OriginalShortcut / DisplayName。
+        /// </summary>
+        public bool TryRelinkShortcut(ProgramEntry p, Dictionary<string, List<string>> cache)
+        {
+            if (p == null || string.IsNullOrEmpty(p.Id)) return false;
+            if (File.Exists(p.OriginalShortcut)) return false; // 记录路径仍有效，无需处理
+
+            var candidates = CollectShortcutFiles(p, cache);
+            string matched = null;
+
+            // ① 受管快捷方式：TargetPath 里带着 runtime\<Id>\，直接按 Id 命中
+            foreach (var lnk in candidates)
+            {
+                if (ShortcutManager.IsManaged(lnk, AppPaths.RuntimeRoot, out var id) &&
+                    string.Equals(id, p.Id, StringComparison.OrdinalIgnoreCase))
+                {
+                    matched = lnk;
+                    break;
+                }
+            }
+
+            // ②③ 未添加指令的快捷方式按目标/参数里的原 exe 反推 Id；副本跳过（副本 Id 含副本名）
+            if (matched == null && !p.IsCopy)
+            {
+                foreach (var lnk in candidates)
+                {
+                    if (MatchesEntryTarget(lnk, p.Id)) { matched = lnk; break; }
+                }
+            }
+
+            if (matched == null) return false;
+
+            string old = p.OriginalShortcut;
+            p.OriginalShortcut = matched;
+            string baseName = StripManagedPrefix(Path.GetFileNameWithoutExtension(matched));
+            if (!string.IsNullOrWhiteSpace(baseName)) p.DisplayName = baseName;
+            Log.Info($"快捷方式改名后已按 Id 重新关联：{p.DisplayName}（{p.Id}）{old} → {matched}");
+            return true;
+        }
+
+        /// <summary>候选 .lnk：原快捷方式所在目录 + 真实桌面；排除 backups\runtime；同一次刷新内按目录缓存。</summary>
+        private List<string> CollectShortcutFiles(ProgramEntry p, Dictionary<string, List<string>> cache)
+        {
+            var files = new List<string>();
+            var dirs = new List<string>();
+            string own = string.IsNullOrEmpty(p.OriginalShortcut) ? null : Path.GetDirectoryName(p.OriginalShortcut);
+            if (!string.IsNullOrEmpty(own)) dirs.Add(own);
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (!string.IsNullOrEmpty(desktop)) dirs.Add(desktop);
+
+            string backupRoot = Path.GetFullPath(AppPaths.BackupRoot).TrimEnd('\\');
+            string runtimeRoot = Path.GetFullPath(AppPaths.RuntimeRoot).TrimEnd('\\');
+            foreach (var dir in dirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string full = Path.GetFullPath(dir).TrimEnd('\\');
+                    if (string.Equals(full, backupRoot, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(full, runtimeRoot, StringComparison.OrdinalIgnoreCase) ||
+                        !Directory.Exists(full))
+                        continue;
+                    if (!cache.TryGetValue(full, out var list))
+                    {
+                        list = Directory.EnumerateFiles(full, "*.lnk").ToList();
+                        cache[full] = list;
+                    }
+                    files.AddRange(list);
+                }
+                catch (Exception ex) { Log.Warn($"扫描快捷方式目录失败 {dir}：{ex.Message}"); }
+            }
+            return files;
+        }
+
+        /// <summary>快捷方式的目标或参数首 token 是否指向该 Id 的原 exe。</summary>
+        private static bool MatchesEntryTarget(string lnk, string id)
+        {
+            try
+            {
+                var info = ShortcutManager.Read(lnk);
+                string target = info?.TargetPath?.Trim().Trim('"');
+                if (!string.IsNullOrEmpty(target) &&
+                    string.Equals(ProgramEntry.ComputeId(target), id, StringComparison.OrdinalIgnoreCase))
+                    return true;
+                string exe = ExtractFirstQuoted(info?.Arguments ?? "");
+                return !string.IsNullOrEmpty(exe) &&
+                       string.Equals(ProgramEntry.ComputeId(exe), id, StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>启动/刷新维护：重连被改名的快捷方式 + 把旧名称数据目录迁移到 data\&lt;Id&gt;。</summary>
+        public MaintenanceResult RunMaintenance()
+        {
+            var result = new MaintenanceResult();
+            var cache = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var p in _cfg.Programs.ToList())
+            {
+                try
+                {
+                    if (TryRelinkShortcut(p, cache)) result.Relinked++;
+                }
+                catch (Exception ex) { Log.Warn($"快捷方式重连失败 {p.DisplayName}：{ex.Message}"); }
+
+                try
+                {
+                    string target = ConfigManager.ProgramDataDir(p.Id);
+                    if (string.IsNullOrWhiteSpace(p.DataRoot) ||
+                        string.Equals(Path.GetFullPath(p.DataRoot).TrimEnd('\\'),
+                                      Path.GetFullPath(target).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    // 只有“有数据的目录”才需要等程序退出；空目录直接切换数据根
+                    if (!DataVolume.IsEffectivelyEmpty(p.DataRoot) && IsTargetRunning(p))
+                    {
+                        result.Pending++;
+                        Log.Info($"数据目录待迁移（程序运行中）：{p.DisplayName} {p.DataRoot} → {target}");
+                        continue;
+                    }
+                    if (DataVolume.MigrateToIdRoot(p, out string err))
+                    {
+                        result.Migrated++;
+                        Log.Info($"数据目录已迁移到 Id 目录：{p.DisplayName} → {p.DataRoot}");
+                        // 已受管：立即按新规则目标重写工作区 ini，避免内核仍指向旧目录
+                        if (File.Exists(p.OriginalShortcut) &&
+                            ShortcutManager.IsManaged(p.OriginalShortcut, AppPaths.RuntimeRoot, out _))
+                        {
+                            try { WorkspaceManager.Prepare(p, p.OverrideRules); }
+                            catch (Exception ex) { Log.Warn($"迁移后重写 ini 失败：{p.DisplayName}：{ex.Message}"); }
+                        }
+                    }
+                    else
+                    {
+                        result.Failed++;
+                        Log.Warn($"数据目录迁移失败（下次启动重试）：{p.DisplayName}：{err}");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    result.Failed++;
+                    Log.Warn($"数据目录迁移异常 {p.DisplayName}：{ex.Message}");
+                }
+            }
+            if (result.Relinked + result.Migrated > 0) ConfigManager.Save(_cfg);
+            return result;
+        }
+
+        /// <summary>一次启动/刷新维护的结果。</summary>
+        public sealed class MaintenanceResult
+        {
+            public int Relinked;
+            public int Migrated;
+            public int Pending;
+            public int Failed;
         }
 
         /// <summary>定位首个成对引号的起止索引；无成对引号时返回 false。供 Extract/StripFirstQuoted 共用。</summary>
@@ -1620,6 +1866,8 @@ namespace PathwinderMgt.Services
         public class SyncResult
         {
             public int Added;
+            /// <summary>成功补授权的子进程 exe 路径（供 UI 提示用户重启生效）。</summary>
+            public readonly List<string> AddedPaths = new();
             /// <summary>本轮删除的桌面日志数（含归属本管理器的孤儿日志）。</summary>
             public int LogsCleaned;
             public readonly List<string> Failed = new();
@@ -1630,30 +1878,37 @@ namespace PathwinderMgt.Services
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         /// <summary>
-        /// 日志头 Module 行形如：Module:  D:\...\runtime\&lt;id&gt;\Hookshot.64.dll。运行时按本管理器 runtime 根构造，
-        /// 精确区分其他 Hookshot 用户的日志。编译为 Compiled 静态只读，避免每次 SyncAll 重新构建。
+        /// 日志头 Module 行形如：Module:  D:\...\runtime\&lt;id&gt;\Hookshot.64.dll
+        /// 或 Pathwinder.HookModule.64.dll。按本管理器 runtime 根识别归属，避免误删其他实例的日志。
         /// </summary>
         private static readonly Regex ModuleIdRegex = new(
-            Regex.Escape(AppPaths.RuntimeRoot) + @"[\\/]+([0-9a-fA-F]{16,})[\\/]+Hookshot\.(?:32|64)\.dll",
+            Regex.Escape(AppPaths.RuntimeRoot) + @"[\\/]+([0-9a-fA-F]{16,})[\\/]+(?:Hookshot|Pathwinder\.HookModule)\.(?:32|64)\.dll",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         /// <summary>
-        /// 扫描桌面全部 Hookshot_*.log：归属受管工作区 → 为被拒子进程补授权 →
-        /// 按拒绝有无升降 LogLevel → 删除日志。对全部受管程序统一执行一次。
+        /// 扫描桌面 Hookshot_*.log 与 Pathwinder_*.log：归属受管工作区 → 为被拒子进程补授权 →
+        /// 删除日志。对全部受管程序统一执行一次。
         /// </summary>
         public static SyncResult SyncAll(IEnumerable<ProgramEntry> programs, FileLogger log)
         {
             var result = new SyncResult();
             try
             {
+                // 诊断日志统一写入安装目录 logs/hookshot/，每次启动刷新后旧日志留到下次
+                // 这里同时扫 hookshot/ 和 realDesktop（兼容旧版本遗留）
                 string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-                if (!Directory.Exists(desktop)) return result;
+                var dirs = new List<string>();
+                if (Directory.Exists(AppPaths.HookshotLogDir)) dirs.Add(AppPaths.HookshotLogDir);
+                if (Directory.Exists(desktop)) dirs.Add(desktop);
+                if (dirs.Count == 0) return result;
 
                 var byId = programs.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
                 // id -> 本轮被拒子进程路径集合
                 var deniedById = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
 
-                foreach (string logFile in Directory.GetFiles(desktop, "Hookshot_*.log"))
+                foreach (string dir in dirs)
+                foreach (string logFile in Directory.GetFiles(dir, "Hookshot_*.log")
+                             .Concat(Directory.GetFiles(dir, "Pathwinder_*.log")))
                 {
                     string[] lines;
                     try { lines = File.ReadAllLines(logFile); }
@@ -1694,17 +1949,52 @@ namespace PathwinderMgt.Services
                 {
                     string id = kv.Key;
                     int newAuth = 0;
+                    ProgramEntry owner = byId.TryGetValue(id, out var pe) ? pe : null;
                     foreach (string child in kv.Value)
                     {
                         // 系统目录子进程无法也无需授权，直接忽略
                         if (IsSystemLocation(child)) continue;
-                        if (CreateAuth(child, log)) newAuth++;
+                        if (CreateAuth(child, owner, log)) { newAuth++; result.AddedPaths.Add(child); }
                         else result.Failed.Add(child);
                     }
                     result.Added += newAuth;
                     // 不再自动调整 LogLevel——由用户在详情页开关控制；这里只补授权和清日志
                     if (newAuth > 0)
                         log?.Info($"已为 {byId[id].DisplayName} 补 {newAuth} 个子进程授权，下次经 [PW] 快捷方式启动时生效");
+                }
+
+                // 扫尾：清空所有日志目录残留（诊断日志是临时的，启动即清）
+                // 覆盖三处：Pathwinder logs/hookshot/、realDesktop（Hookshot DLL 写的）、重定向桌面（data\<prog>\Users\*\Desktop）
+                var allLogDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (Directory.Exists(AppPaths.HookshotLogDir)) allLogDirs.Add(AppPaths.HookshotLogDir);
+                if (!string.IsNullOrEmpty(desktop) && Directory.Exists(desktop)) allLogDirs.Add(desktop);
+
+                foreach (var p in programs)
+                {
+                    if (p.OverrideRules == null) continue;
+                    foreach (var rule in p.OverrideRules)
+                    {
+                        if (string.IsNullOrWhiteSpace(rule.TargetDirectory)) continue;
+                        if (!Directory.Exists(rule.TargetDirectory)) continue;
+                        try
+                        {
+                            foreach (string profile in Directory.GetDirectories(rule.TargetDirectory))
+                            {
+                                string desk = Path.Combine(profile, "Desktop");
+                                if (Directory.Exists(desk)) allLogDirs.Add(desk);
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                foreach (string dir in allLogDirs)
+                {
+                    foreach (string pattern in new[] { "Pathwinder_*.log", "Hookshot_*.log" })
+                    foreach (string leftover in Directory.GetFiles(dir, pattern))
+                    {
+                        try { File.Delete(leftover); } catch { /* 占用中，放弃 */ }
+                    }
                 }
             }
             catch (Exception ex)
@@ -1722,14 +2012,102 @@ namespace PathwinderMgt.Services
                    dir.StartsWith(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), StringComparison.OrdinalIgnoreCase);
         }
 
+        /// <summary>
+        /// 写 Hookshot 授权标记文件，metadata 格式让后续能追溯创建来源。
+        /// - 新建时：写入完整 metadata（包含程序名、ID、创建来源、时间）。
+        /// - 已存在且非 PathwinderMgt 写入（0 字节 Hookshot v2 内核或手工写的）：跳过，不动。
+        /// - 已存在且为 PathwinderMgt 写入：跳过（不覆盖已有内容）。
+        /// 返回值：true = 新建成功或已是我们写的，false = 写入失败。
+        /// </summary>
+        /// <param name="authFile">授权文件完整路径（exe 级 = &lt;exe&gt;.hookshot，目录级 = .hookshot）。</param>
+        /// <param name="program">关联的受管程序；SyncAll 事后补授权时传入。</param>
+        /// <param name="source">创建来源：Register=登记/更新指令，ChildDir=安装目录子进程扫描，SyncAll=Hookshot 日志事后补授权。</param>
+        public static bool WriteAuthMarker(string authFile, ProgramEntry program, string source)
+        {
+            try
+            {
+                if (File.Exists(authFile))
+                {
+                    // 读取已存在的内容：
+                    // - 0 字节：Hookshot v2 内核或手工写的，覆盖为带 metadata 的版本（Hookshot 只看 File.Exists，行为零变化）。
+                    // - 已有 PathwinderMgt metadata：跳过（保留第一次创建的时间戳和来源，不覆盖）。
+                    // - 有其他内容（非 PathwinderMgt）：覆盖——效果同上，覆盖后 Hookshot 行为不变，但我们有了可追溯性。
+                    var fi = new FileInfo(authFile);
+                    if (fi.Length == 0) { /* fall through to write metadata */ }
+                    else
+                    {
+                        using (var sr = new StreamReader(authFile))
+                        {
+                            string first = sr.ReadLine();
+                            if (first != null && first.StartsWith("# PathwinderMgt Hookshot", StringComparison.Ordinal))
+                                return true;    // 已是我们写的，跳过
+                        }
+                    }
+                }
+
+                string programName = program?.DisplayName ?? "unknown";
+                string programId = program?.Id ?? "unknown";
+                string original = program?.OriginalTarget ?? childDirRoot(authFile);
+                string ver = typeof(ChildProcessAuth).Assembly.GetName().Version?.ToString(3) ?? "?.?.?";
+                string ts = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+
+                string content =
+                    "# PathwinderMgt Hookshot Authorization Marker\n" +
+                    "# =============================================\n" +
+                    "# Created by:    PathwinderMgt v" + ver + " (dotnet-ui branch)\n" +
+                    "# Program:       " + programName + "\n" +
+                    "# Program Id:    " + programId + "\n" +
+                    "# Original Path: " + original + "\n" +
+                    "# Source:        " + source + " (" + sourceLabel(source) + ")\n" +
+                    "# Created:       " + ts + "\n" +
+                    "#\n" +
+                    "# This file tells Hookshot v2 to inject DLLs into any process starting\n" +
+                    "# from this directory (or the specific exe if this is <exe>.hookshot).\n" +
+                    "# Hookshot only checks File.Exists — content is for human readability.\n";
+
+                File.WriteAllText(authFile, content);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string sourceLabel(string source)
+        {
+            return source switch
+            {
+                "Register"  => "登记程序 / 更新指令",
+                "ChildDir"  => "安装目录子进程扫描",
+                "SyncAll"   => "Hookshot 日志事后补授权",
+                _           => source
+            };
+        }
+
+        /// <summary>给定一个 .hookshot 文件路径，反推出它所在目录（用于 original path 兜底）。</summary>
+        private static string childDirRoot(string authFile)
+        {
+            try
+            {
+                string dir = Path.GetDirectoryName(authFile);
+                if (string.IsNullOrEmpty(dir)) return authFile;
+                string name = Path.GetFileName(authFile);
+                if (name == ".hookshot") return dir;          // 目录级
+                if (name.EndsWith(".hookshot", StringComparison.Ordinal))
+                    return Path.Combine(dir, name.Substring(0, name.Length - ".hookshot".Length));
+                return authFile;
+            }
+            catch { return authFile; }
+        }
+
         /// <summary>优先 exe 级授权，失败再退目录级 .hookshot（同目录其他子进程也一并覆盖）。返回是否新建成功。</summary>
-        private static bool CreateAuth(string childExePath, FileLogger log)
+        private static bool CreateAuth(string childExePath, ProgramEntry program, FileLogger log)
         {
             string exeAuth = childExePath + ".hookshot";
             try
             {
-                if (!File.Exists(exeAuth)) { File.WriteAllText(exeAuth, ""); }
-                return true;
+                if (WriteAuthMarker(exeAuth, program, "SyncAll")) return true;
             }
             catch (Exception ex)
             {
@@ -1739,8 +2117,9 @@ namespace PathwinderMgt.Services
             try
             {
                 string dirAuth = Path.Combine(Path.GetDirectoryName(childExePath), ".hookshot");
-                if (!File.Exists(dirAuth)) File.WriteAllText(dirAuth, "");
-                return true;
+                if (WriteAuthMarker(dirAuth, program, "SyncAll")) return true;
+                log?.Warn($"目录级授权也失败 {childExePath}：{log}");
+                return false;
             }
             catch (Exception ex)
             {
@@ -1858,6 +2237,8 @@ namespace PathwinderMgt.Services
         /// <summary>本次启动从 Hookshot 日志中新补的子进程授权数（提示用户重启目标程序生效）。</summary>
         public int ChildAuthAdded;
         public int ChildAuthFailed;
+        /// <summary>成功补授权的子进程 exe 路径列表（显示在提示中）。</summary>
+        public readonly List<string> ChildAuthAddedPaths = new();
         public readonly List<string> Warnings = new();
     }
 
@@ -1943,6 +2324,11 @@ namespace PathwinderMgt.Services
                          $"断链重建 {result.Cleanup.WorkspacesRebuilt}，孤儿备份 {result.Cleanup.OrphanBackupsRemoved}，" +
                          $"错误 {result.Cleanup.Errors.Count}");
             foreach (var e in result.Cleanup.Errors) bootLog.Error("清理错误：" + e);
+
+            // 快捷方式改名重连 + 旧名称数据目录迁移到 data\<Id>（程序运行中则留待下次启动）
+            var maintenance = new ProgramService(result.Config).RunMaintenance();
+            bootLog.Info($"快捷方式重连 {maintenance.Relinked}，数据目录迁移 {maintenance.Migrated}，" +
+                         $"待迁移 {maintenance.Pending}，迁移失败 {maintenance.Failed}");
             ConfigManager.Save(result.Config);
 
             var v = PayloadManager.ReadVersion();
@@ -1973,6 +2359,7 @@ namespace PathwinderMgt.Services
             var sr = ChildProcessAuth.SyncAll(result.Config.Programs, authLog);
             result.ChildAuthAdded = sr.Added;
             result.ChildAuthFailed = sr.Failed.Count;
+            result.ChildAuthAddedPaths.AddRange(sr.AddedPaths);
             if (sr.LogsCleaned > 0)
                 authLog.Info($"Hookshot 日志治理：清理 {sr.LogsCleaned} 个桌面日志");
             foreach (var f in sr.Failed)

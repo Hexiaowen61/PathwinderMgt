@@ -55,23 +55,165 @@ namespace PathwinderMgt.Services
             return dirs;
         }
 
-        /// <summary>
-        /// 程序数据根目录（「打开数据目录」用）：取所有规则目标目录的最深公共父级，
-        /// 例如 data\ToDesk\Users 与 data\ToDesk\ProgramData → data\ToDesk；
-        /// 旧结构只有 data\ToDesk 时直接取它。公共父级退化为管理器 data 目录
-        /// （多程序共用）时，改用 data\&lt;程序名&gt;。
-        /// </summary>
+        /// <summary>程序数据根目录（「打开数据目录」用）：记录里保存的 DataRoot；缺省回落到 data\&lt;Id&gt;。</summary>
         public static string ProgramDataRoot(ProgramEntry p)
         {
+            if (!string.IsNullOrWhiteSpace(p.DataRoot)) return p.DataRoot;
+            return ConfigManager.ProgramDataDir(p.Id);
+        }
+
+        /// <summary>
+        /// 推断旧配置的数据根：优先 data\&lt;Id&gt;（已迁移），其次现有规则目标的公共父级，
+        /// 再退到旧的 data\&lt;显示名&gt;（仅在该目录存在时），最后回落 data\&lt;Id&gt;。
+        /// </summary>
+        internal static string InferDataRoot(ProgramEntry p)
+        {
+            string byId = ConfigManager.ProgramDataDir(p.Id);
+            if (Directory.Exists(byId)) return byId;
+
             var dirs = TargetDirs(p);
             string common = CommonParent(dirs);
+            string sharedRoot = Path.GetFullPath(Path.Combine(AppPaths.AppDir, "data")).TrimEnd('\\');
             if (!string.IsNullOrEmpty(common))
             {
-                string sharedRoot = Path.GetFullPath(Path.Combine(AppPaths.AppDir, "data")).TrimEnd('\\');
-                if (!string.Equals(Path.GetFullPath(common).TrimEnd('\\'), sharedRoot, StringComparison.OrdinalIgnoreCase))
-                    return common;
+                string commonFull = Path.GetFullPath(common).TrimEnd('\\');
+                // 只有一条规则时公共父级就是目标目录本身，退一级才是数据根（data\X\Users → data\X）
+                if (dirs.Any(d => string.Equals(Path.GetFullPath(d).TrimEnd('\\'), commonFull,
+                                               StringComparison.OrdinalIgnoreCase)))
+                    commonFull = Path.GetDirectoryName(commonFull);
+                // 只认可 data 目录下的推断结果，避免把外部规则目录误当数据根
+                if (!string.IsNullOrEmpty(commonFull) &&
+                    commonFull.StartsWith(sharedRoot + "\\", StringComparison.OrdinalIgnoreCase))
+                    return commonFull;
             }
-            return ConfigManager.ProgramDataDir(p.DisplayName, p.Id);
+
+            string legacy = Path.Combine(AppPaths.AppDir, "data", ConfigManager.SafeName(p.DisplayName, p.Id));
+            if (Directory.Exists(legacy)) return legacy;
+            return byId;
+        }
+
+        /// <summary>
+        /// 把程序数据目录迁移到 data\&lt;Id&gt;：先移动目录，再改写规则目标前缀；
+        /// 前缀改写失败时把目录移回原处并返回 false（配置保持旧路径，数据不丢）。
+        /// </summary>
+        public static bool MigrateToIdRoot(ProgramEntry p, out string error)
+        {
+            error = null;
+            string target = ConfigManager.ProgramDataDir(p.Id);
+            string source = p.DataRoot;
+
+            if (string.IsNullOrWhiteSpace(source))
+            {
+                p.DataRoot = target;
+                return true;
+            }
+
+            string srcFull = Path.GetFullPath(source).TrimEnd('\\');
+            string dstFull = Path.GetFullPath(target).TrimEnd('\\');
+            if (string.Equals(srcFull, dstFull, StringComparison.OrdinalIgnoreCase))
+            {
+                p.DataRoot = target;
+                return true;
+            }
+
+            // 旧目录不存在：只需把记录指向新根
+            if (!Directory.Exists(source))
+            {
+                p.DataRoot = target;
+                return true;
+            }
+
+            // 空目录（无文件，允许空子目录）：改不了名也无所谓，直接切换数据根并尽力清理旧目录，
+            // 避免常驻程序（安全软件/浏览器后台）因目录被占用而永远停在“待迁移”
+            if (IsEffectivelyEmpty(source))
+            {
+                try { Directory.Delete(source, true); } catch { /* 空目录残留无害 */ }
+                p.DataRoot = target;
+                return true;
+            }
+
+            try
+            {
+                if (Directory.Exists(target) && Directory.EnumerateFileSystemEntries(target).Any())
+                {
+                    // 目标已有内容（例如先建过新规则）：逐项合并，同名文件保留目标侧，不覆盖
+                    int skipped = MergeMove(source, target);
+                    if (skipped > 0)
+                        Log.Warn($"数据目录迁移合并：{p.DisplayName} 有 {skipped} 个同名文件保留在新目录，旧目录中的同名副本已跳过");
+                }
+                else
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(target));
+                    Directory.Move(source, target);
+                }
+            }
+            catch (Exception ex)
+            {
+                error = "目录搬移失败：" + ex.Message;
+                return false;
+            }
+
+            try
+            {
+                RewriteTargetPrefix(p, srcFull, dstFull);
+            }
+            catch (Exception ex)
+            {
+                // 回滚目录，保持配置仍指向旧路径
+                try { MoveData(target, source); } catch { }
+                error = "规则目标改写失败，已回滚目录：" + ex.Message;
+                return false;
+            }
+
+            p.DataRoot = target;
+            return true;
+        }
+
+        /// <summary>目录是否无文件（不存在或只有空子目录都算空）。</summary>
+        internal static bool IsEffectivelyEmpty(string dir)
+        {
+            try
+            {
+                return !Directory.Exists(dir) ||
+                       !Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Any();
+            }
+            catch { return false; }
+        }
+
+        /// <summary>把 source 的全部内容合并进 target：同名文件保留目标侧，返回被跳过的数量。</summary>
+        private static int MergeMove(string source, string target)
+        {
+            Directory.CreateDirectory(target);
+            int skipped = 0;
+            foreach (var file in Directory.EnumerateFiles(source))
+            {
+                string dst = Path.Combine(target, Path.GetFileName(file));
+                if (File.Exists(dst)) { skipped++; continue; }
+                File.Move(file, dst);
+            }
+            foreach (var dir in Directory.EnumerateDirectories(source))
+                skipped += MergeMove(dir, Path.Combine(target, Path.GetFileName(dir)));
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(source).Any())
+                    Directory.Delete(source);
+            }
+            catch { /* 残留空目录不影响使用 */ }
+            return skipped;
+        }
+
+        /// <summary>把规则目标目录的旧根前缀改写为新根前缀。</summary>
+        private static void RewriteTargetPrefix(ProgramEntry p, string srcFull, string dstFull)
+        {
+            foreach (var r in p.OverrideRules)
+            {
+                if (string.IsNullOrWhiteSpace(r.TargetDirectory)) continue;
+                string full = Path.GetFullPath(r.TargetDirectory).TrimEnd('\\');
+                if (string.Equals(full, srcFull, StringComparison.OrdinalIgnoreCase))
+                    r.TargetDirectory = dstFull;
+                else if (full.StartsWith(srcFull + "\\", StringComparison.OrdinalIgnoreCase))
+                    r.TargetDirectory = dstFull + full.Substring(srcFull.Length);
+            }
         }
 
         /// <summary>所有目录的最深公共父级；无公共部分或落到盘符根时返回 null。</summary>

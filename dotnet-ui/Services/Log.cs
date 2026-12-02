@@ -73,7 +73,7 @@ namespace PathwinderMgt.Services
     }
 
     /// <summary>
-    /// 导出诊断包：本地日志 + 安装目录日志 + config.json + 版本信息，打包成一个 zip 供用户反馈问题。
+    /// 导出诊断包：本地日志 + 安装目录日志 + 桌面 Hookshot/Pathwinder 日志 + config.json + 版本信息。
     /// config.json 内没有敏感字段（路径、显示名、规则），无需脱敏。
     /// </summary>
     public static class DiagnosticPackage
@@ -86,6 +86,7 @@ namespace PathwinderMgt.Services
             {
                 CopyDirectory(Log.Dir, Path.Combine(staging, "logs"));
                 CopyDirectory(AppPaths.LogDir, Path.Combine(staging, "install-logs"));
+                CopyDesktopLogs(staging);
                 if (File.Exists(AppPaths.ConfigPath))
                     File.Copy(AppPaths.ConfigPath, Path.Combine(staging, "config.json"), true);
                 File.WriteAllText(Path.Combine(staging, "version.txt"), BuildVersionText(), Encoding.UTF8);
@@ -114,6 +115,36 @@ namespace PathwinderMgt.Services
             sb.AppendLine($"Theme: {(ThemeManager.IsDark ? "Dark" : "Light")}");
             sb.AppendLine($"ExportedAt: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
             return sb.ToString();
+        }
+
+        /// <summary>复制 Hookshot/Pathwinder 日志；允许读取仍在写入的日志，单个失败不影响整包导出。
+        /// 新路径：安装目录 logs/hookshot/；兼容旧版本：也扫 realDesktop。</summary>
+        private static void CopyDesktopLogs(string staging)
+        {
+            string target = Path.Combine(staging, "hookshot-logs");
+            try { Directory.CreateDirectory(target); } catch { return; }
+
+            var dirs = new List<string>();
+            if (Directory.Exists(AppPaths.HookshotLogDir)) dirs.Add(AppPaths.HookshotLogDir);
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            if (Directory.Exists(desktop)) dirs.Add(desktop);
+
+            foreach (string dir in dirs)
+            foreach (string pattern in new[] { "Hookshot_*.log", "Pathwinder_*.log" })
+            {
+                foreach (string file in Directory.GetFiles(dir, pattern))
+                {
+                    try
+                    {
+                        using var source = new FileStream(
+                            file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        using var destination = new FileStream(
+                            Path.Combine(target, Path.GetFileName(file)), FileMode.Create, FileAccess.Write, FileShare.None);
+                        source.CopyTo(destination);
+                    }
+                    catch { }
+                }
+            }
         }
 
         private static void CopyDirectory(string source, string target)
