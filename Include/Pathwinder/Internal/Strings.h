@@ -40,6 +40,31 @@ namespace Pathwinder
     /// Configuration file section for defining variables.
     inline constexpr std::wstring_view kStrConfigurationSectionDefinitions = L"Definitions";
 
+    /// Configuration file section for virtual device (spoofed fingerprint) settings.
+    inline constexpr std::wstring_view kStrConfigurationSectionVirtualDevice = L"VirtualDevice";
+
+    /// Configuration file setting for spoofing the MachineGuid registry value.
+    inline constexpr std::wstring_view kStrConfigurationSettingVirtualDeviceMachineGuid =
+        L"MachineGuid";
+
+    /// Configuration file setting for spoofing the computer name returned by GetComputerNameExW.
+    inline constexpr std::wstring_view kStrConfigurationSettingVirtualDeviceComputerName =
+        L"ComputerName";
+
+    /// Configuration file setting for spoofing the first valid MAC address.
+    inline constexpr std::wstring_view kStrConfigurationSettingVirtualDeviceMacAddress =
+        L"MacAddress";
+
+    /// Configuration file setting for spoofing the disk serial number from DeviceIoControl.
+    inline constexpr std::wstring_view kStrConfigurationSettingVirtualDeviceDiskSerial =
+        L"DiskSerial";
+
+    /// Configuration file setting for spoofing the domain name returned by GetComputerNameExW.
+    /// Separate from ComputerName because Domain is a distinct field
+    /// (e.g. "home.local" vs host "DESKTOP-WK4LTS91").
+    inline constexpr std::wstring_view kStrConfigurationSettingVirtualDeviceDomain =
+        L"Domain";
+
     /// Prefix for configuration file sections that define filesystem rules.
     inline constexpr std::wstring_view kStrConfigurationSectionFilesystemRulePrefix =
         L"FilesystemRule:";

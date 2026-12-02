@@ -12,6 +12,8 @@
 
 #include "Globals.h"
 
+#include "Hooks.h"
+
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -189,12 +191,47 @@ namespace Pathwinder
       return resolver;
     }
 
+    /// Loads the [VirtualDevice] section and feeds it to Hooks::SetVirtualDevice. Each field's
+    /// ValueOr() default is an empty wstring so unset settings don't trigger spoofing.
+    static void LoadVirtualDeviceSettings(const Infra::Configuration::ConfigurationData& configData)
+    {
+      static Hooks::VirtualDeviceSettings settings{};
+      settings.MachineGuid = configData[Strings::kStrConfigurationSectionVirtualDevice]
+                                      [Strings::kStrConfigurationSettingVirtualDeviceMachineGuid]
+                                          .ValueOr(std::wstring());
+      settings.ComputerName = configData[Strings::kStrConfigurationSectionVirtualDevice]
+                                       [Strings::kStrConfigurationSettingVirtualDeviceComputerName]
+                                           .ValueOr(std::wstring());
+      settings.MacAddress = configData[Strings::kStrConfigurationSectionVirtualDevice]
+                                    [Strings::kStrConfigurationSettingVirtualDeviceMacAddress]
+                                        .ValueOr(std::wstring());
+      settings.DiskSerial = configData[Strings::kStrConfigurationSectionVirtualDevice]
+                                    [Strings::kStrConfigurationSettingVirtualDeviceDiskSerial]
+                                        .ValueOr(std::wstring());
+      settings.Domain = configData[Strings::kStrConfigurationSectionVirtualDevice]
+                              [Strings::kStrConfigurationSettingVirtualDeviceDomain]
+                                  .ValueOr(std::wstring());
+
+      const bool anySet = settings.HasMachineGuid() || settings.HasComputerName() ||
+                          settings.HasMacAddress() || settings.HasDiskSerial() ||
+                          settings.HasDomain();
+      Hooks::SetVirtualDevice(anySet ? &settings : nullptr);
+
+      if (anySet)
+      {
+        Infra::Message::OutputFormatted(
+            Infra::Message::ESeverity::Info,
+            L"VirtualDevice section loaded from Pathwinder.ini. Spoofing enabled.");
+      }
+    }
+
     void Initialize(void)
     {
 #ifndef PATHWINDER_SKIP_CONFIG
       PathwinderConfigReader configReader;
       Infra::Configuration::ConfigurationData configData = ReadConfigurationFile(configReader);
       EnableLogIfConfigured(configData);
+      LoadVirtualDeviceSettings(configData);
 
       if (false == configReader.HasErrorMessages())
       {

@@ -39,10 +39,33 @@
   {.unprotectedHookOriginalAddress = &windowsApiFunctionName,                                      \
    .hookProxy = HOOKSHOT_DYNAMIC_HOOK_PROXY(windowsApiFunctionName)}
 
+/// Convenience wrapper for an unprotected hook whose target lives in a DLL that the hook module
+/// does not statically import (for example iphlpapi.dll). The DLL is loaded on demand so the
+/// hook module does not gain a permanent import dependency for an enhancement feature.
+#define UNPROTECTED_LOADED_HOOK_RECORD(moduleName, windowsApiFunctionName)                           \
+  {.unprotectedHookOriginalAddress =                                                                \
+       Pathwinder::Hooks::ResolveLoadedApiAddress(moduleName, #windowsApiFunctionName),             \
+   .hookProxy = HOOKSHOT_DYNAMIC_HOOK_PROXY(windowsApiFunctionName)}
+
 namespace Pathwinder
 {
   namespace Hooks
   {
+    /// Resolves the address of a Windows API function inside a module that is loaded on demand.
+    /// Used by device-fingerprint spoofing hooks so the hook module keeps its static import set
+    /// unchanged.
+    /// @param [in] moduleName Module to load, for example L"iphlpapi.dll".
+    /// @param [in] functionName Exported function name to resolve.
+    /// @return Function address, or `nullptr` if the module or export cannot be found.
+    static void* ResolveLoadedApiAddress(const wchar_t* const moduleName, const char* const functionName)
+    {
+      const HMODULE module = LoadLibraryW(moduleName);
+
+      if (nullptr == module) return nullptr;
+
+      return reinterpret_cast<void*>(GetProcAddress(module, functionName));
+    }
+
     /// Holds together all of the information needed to attempt to set a Hookshot dynamic hook.
     struct DynamicHookRecord
     {
@@ -86,6 +109,14 @@ namespace Pathwinder
           UNPROTECTED_STATIC_HOOK_RECORD(ILCreateFromPathW),
           UNPROTECTED_HOOK_RECORD(GetFinalPathNameByHandleW),
           UNPROTECTED_HOOK_RECORD(GetVolumePathNameW),
+          UNPROTECTED_STATIC_HOOK_RECORD(RegQueryValueExW),
+          UNPROTECTED_STATIC_HOOK_RECORD(RegGetValueW),
+          UNPROTECTED_LOADED_HOOK_RECORD(L"ntdll.dll", NtQueryValueKey),
+          UNPROTECTED_STATIC_HOOK_RECORD(GetComputerNameW),
+          UNPROTECTED_STATIC_HOOK_RECORD(GetComputerNameExW),
+          UNPROTECTED_STATIC_HOOK_RECORD(DeviceIoControl),
+          UNPROTECTED_LOADED_HOOK_RECORD(L"iphlpapi.dll", GetAdaptersInfo),
+          UNPROTECTED_LOADED_HOOK_RECORD(L"iphlpapi.dll", GetAdaptersAddresses),
       };
 
       Infra::Message::OutputFormatted(

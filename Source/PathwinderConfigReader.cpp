@@ -37,6 +37,25 @@ namespace Pathwinder
                   Strings::kStrConfigurationSettingLogLevel,
                   Infra::Configuration::EValueType::Integer),
           }),
+      ConfigurationFileLayoutSection(
+          Strings::kStrConfigurationSectionVirtualDevice,
+          {
+              ConfigurationFileLayoutNameAndValueType(
+                  Strings::kStrConfigurationSettingVirtualDeviceMachineGuid,
+                  Infra::Configuration::EValueType::String),
+              ConfigurationFileLayoutNameAndValueType(
+                  Strings::kStrConfigurationSettingVirtualDeviceComputerName,
+                  Infra::Configuration::EValueType::String),
+              ConfigurationFileLayoutNameAndValueType(
+                  Strings::kStrConfigurationSettingVirtualDeviceMacAddress,
+                  Infra::Configuration::EValueType::String),
+              ConfigurationFileLayoutNameAndValueType(
+                  Strings::kStrConfigurationSettingVirtualDeviceDiskSerial,
+                  Infra::Configuration::EValueType::String),
+              ConfigurationFileLayoutNameAndValueType(
+                  Strings::kStrConfigurationSettingVirtualDeviceDomain,
+                  Infra::Configuration::EValueType::String),
+          }),
   };
 
   // Holds the layout of Pathwinder configuration sections that define filesystem rules.

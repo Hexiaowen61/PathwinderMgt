@@ -225,6 +225,12 @@ static std::wstring_view FirstCommandLineToken(std::wstring_view commandLine)
 /// which removes any marker placed there previously, so the marker is re-created every time such a
 /// child is started. Both the executable-specific marker and the directory-wide fallback are
 /// created, mirroring what the manager does for rejected child processes.
+///
+/// Metadata is written into the marker file so that every .hookshot in the system is attributable
+/// to either this kernel (CreateProcessW hook) or the PathwinderMgt manager (C# side). Hookshot
+/// only checks File.Exists so overwriting a pre-existing zero-byte marker is a no-op for it but
+/// gives us full auditability.
+///
 /// @param [in] imagePath Absolute path of the child process executable.
 static void EnsureChildProcessInjectionAuthorized(std::wstring_view imagePath)
 {
@@ -232,24 +238,74 @@ static void EnsureChildProcessInjectionAuthorized(std::wstring_view imagePath)
 
   const DWORD lastError = GetLastError();
 
-  auto createMarkerFile = [](const std::wstring& markerPath, bool& created) -> bool
+  // Build metadata payload. Uses ANSI ("A") versions of date/time APIs to keep ASCII text.
+  wchar_t dateBuf[16] = {};
+  wchar_t timeBuf[16] = {};
+  SYSTEMTIME st = {};
+  GetLocalTime(&st);
+  GetDateFormatW(LOCALE_USER_DEFAULT, 0, &st, L"yyyy-MM-dd", dateBuf, sizeof(dateBuf) / sizeof(wchar_t));
+  GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &st, L"HH:mm:ss", timeBuf, sizeof(timeBuf) / sizeof(wchar_t));
+
+  wchar_t parentPidBuf[16] = {};
+  swprintf_s(parentPidBuf, L"%lu", GetCurrentProcessId());
+
+  // imagePath as a wstring for interpolation into the metadata header.
+  std::wstring imagePathStr(imagePath);
+
+  // Compose the metadata text (ASCII comment lines, UTF-16LE without BOM). Hookshot ignores content.
+  std::wstring metadata =
+      L"# Pathwinder Hookshot Authorization Marker (C++ Kernel)\r\n"
+      L"# ======================================================\r\n"
+      L"# Created by:    Pathwinder C++ Kernel (CreateProcessW hook)\r\n"
+      L"# Child Image:   " + imagePathStr + L"\r\n"
+      L"# Parent PID:    " + parentPidBuf + L"\r\n"
+      L"# Created:       " + dateBuf + L" " + timeBuf + L"\r\n"
+      L"#\r\n"
+      L"# This file tells Hookshot v2 to inject DLLs into any process starting\r\n"
+      L"# from this directory (or the specific exe if this is <exe>.hookshot).\r\n"
+      L"# Hookshot only checks File.Exists — content is for human readability.\r\n";
+
+  auto writeMetadata = [&](const std::wstring& markerPath, bool& created) -> bool
   {
-    if (INVALID_FILE_ATTRIBUTES != GetFileAttributesW(markerPath.c_str())) return true;
-
-    const HANDLE marker =
-        CreateFileW(markerPath.c_str(),
-                    GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    nullptr,
-                    CREATE_ALWAYS,
-                    FILE_ATTRIBUTE_NORMAL,
-                    nullptr);
-
+    // If the file already carries Pathwinder metadata (written by C# manager or by this kernel),
+    // skip — preserve the original creation timestamp and context.
+    const HANDLE hExisting = CreateFileW(
+        markerPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (INVALID_HANDLE_VALUE != hExisting)
+    {
+      char firstLine[64] = {};
+      DWORD bytesRead = 0;
+      BOOL ok = ReadFile(hExisting, firstLine, sizeof(firstLine) - 1, &bytesRead, nullptr);
+      CloseHandle(hExisting);
+      if (ok && bytesRead >= 12)
+      {
+        // C# manager writes "# PathwinderMgt Hookshot", this kernel writes "# Pathwinder Hookshot".
+        // Both start with "# Pathwinder" — that's the canonical prefix.
+        if (strncmp(firstLine, "# Pathwinder", 12) == 0) return true;  // already ours, skip
+      }
+      // Either unreadable or not Pathwinder-created (zero-byte / Hookshot v2 / manual) → overwrite.
+    }
+    // File doesn't exist or not ours → create / overwrite with metadata.
+    const HANDLE marker = CreateFileW(
+        markerPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (INVALID_HANDLE_VALUE == marker) return false;
 
-    created = true;
+    // Convert UTF-16LE wstring to UTF-8 for a clean, readable marker file.
+    const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, metadata.c_str(),
+                                           static_cast<int>(metadata.length()), nullptr, 0, nullptr, nullptr);
+    std::string utf8;
+    utf8.resize(static_cast<size_t>(utf8Len));
+    WideCharToMultiByte(CP_UTF8, 0, metadata.c_str(), static_cast<int>(metadata.length()),
+                       &utf8[0], utf8Len, nullptr, nullptr);
+
+    DWORD written = 0;
+    const BOOL writeOk = WriteFile(marker, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
     CloseHandle(marker);
-    return true;
+
+    if (writeOk && written > 0) { created = true; return true; }
+    return false;
   };
 
   std::wstring executableMarkerPath(imagePath);
@@ -257,7 +313,7 @@ static void EnsureChildProcessInjectionAuthorized(std::wstring_view imagePath)
 
   bool markerCreated = false;
 
-  if (true == createMarkerFile(executableMarkerPath, markerCreated))
+  if (true == writeMetadata(executableMarkerPath, markerCreated))
   {
     if (true == markerCreated)
     {
@@ -281,7 +337,7 @@ static void EnsureChildProcessInjectionAuthorized(std::wstring_view imagePath)
   {
     std::wstring directoryMarkerPath(imagePath.substr(0, lastSeparator));
     directoryMarkerPath.append(L"\\.hookshot");
-    createMarkerFile(directoryMarkerPath, markerCreated);
+    writeMetadata(directoryMarkerPath, markerCreated);
   }
 
   SetLastError(lastError);
