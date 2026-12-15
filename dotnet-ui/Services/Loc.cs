@@ -91,8 +91,8 @@ namespace PathwinderMgt.Services
 
             // ---------------- 主窗口 ----------------
             ["L_Main_Title"] = ("Pathwinder 管理器", "Pathwinder Manager"),
-            ["L_Main_Subtitle"] = ("导入 .lnk 快捷方式或 .exe，即可添加 Pathwinder 重定向能力",
-                                   "Import a .lnk shortcut or .exe to add Pathwinder redirection"),
+            ["L_Main_Subtitle"] = ("导入 .lnk 快捷方式或 .exe，即可添加重定向能力",
+                                   "Import a .lnk shortcut or .exe to add redirection"),
             ["L_Main_Admin"] = ("当前权限：管理员", "Running as: Administrator"),
             ["L_Main_About"] = ("关于", "About"),
             ["L_Main_Settings"] = ("设置", "Settings"),

@@ -1067,9 +1067,9 @@ namespace PathwinderMgt.Services
                 // 新记录的数据根固定为 data\<Id>，此后改名不再影响数据位置
                 DataRoot = ConfigManager.ProgramDataDir(id),
                 Architecture = arch,
-                // 新登记记录默认勾选：诊断日志便于首次验证；虚拟设备默认可展开配置（空值时不写 ini 节）
-                HookshotLogEnabled = true,
-                VirtualDevice = new VirtualDeviceSettings { Enabled = true }
+                // 新登记记录默认关闭：诊断日志默认关（避免日志暴涨）；虚拟设备默认关（避免误改指纹）
+                HookshotLogEnabled = false,
+                VirtualDevice = new VirtualDeviceSettings { Enabled = false }
             };
             // 登记即带入默认规则（内置模板 → data\<Id>\<规则名>）
             entry.OverrideRules = ConfigManager.CreateDefaultOverrideRules(_cfg, entry);
