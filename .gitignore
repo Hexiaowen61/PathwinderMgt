@@ -371,3 +371,9 @@ FodyWeavers.xsd
 **/out/
 **/publish/
 **/Output/
+
+**/.learnings
+**/.screenshots
+
+**/.workbuddy
+**/.claude
