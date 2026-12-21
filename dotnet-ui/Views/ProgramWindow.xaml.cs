@@ -38,6 +38,7 @@ namespace PathwinderMgt.Views
         private readonly ProgramService _service;
         private bool _loading;
         private bool _dirty; // 规则等数据已变更，已受管时需显示“更新指令”
+        private bool _archSwitching; // 位数切换正在后台执行，防止重复触发
         private VirtVerifyResult _lastVerifyResult; // 最近一次虚拟设备验证结果，用于语言切换重刷汇总
 
         /// <summary>移除指令后的撤销回调与倒计时（按钮就地显示「3s 撤销」）。</summary>
@@ -231,6 +232,7 @@ namespace PathwinderMgt.Views
             if (_refreshingDataSize) return;
             _refreshingDataSize = true;
             BtnRefreshData.IsEnabled = false;
+            StartRefreshSpin();
             try
             {
                 var dirs = DataVolume.TargetDirs(_p);
@@ -265,9 +267,48 @@ namespace PathwinderMgt.Views
             finally
             {
                 _refreshingDataSize = false;
+                // 注意：按钮的恢复可点击由 StopRefreshSpin 在动画真正停下之后再放行，
+                // 否则统计命中缓存瞬间完成时，用户在「最短 700ms 旋转动效」期间仍可继续点，
+                // 造成「点一下立刻转一下」的反复触发观感。
+                await StopRefreshSpinAsync();
                 BtnRefreshData.IsEnabled = true;
             }
         }
+
+        /// <summary>启动刷新图标的持续旋转动画（约 0.7 秒一圈，无限重复）。</summary>
+        private void StartRefreshSpin()
+        {
+            if (RefreshIcon.RenderTransform is not RotateTransform rt)
+            {
+                rt = new RotateTransform();
+                RefreshIcon.RenderTransform = rt;
+            }
+            var anim = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(700))
+            {
+                RepeatBehavior = RepeatBehavior.Forever
+            };
+            rt.BeginAnimation(RotateTransform.AngleProperty, anim);
+            _spinStartedAt = DateTime.UtcNow;
+        }
+
+        /// <summary>停止旋转动画并把角度复位到 0；为防一闪而过，至少让动画跑满 700ms 再停。
+        /// 调用方应 await 本方法——返回时按钮才可恢复可点击。</summary>
+        private async Task StopRefreshSpinAsync()
+        {
+            // 与项目内等待遮罩同款的「最短显示时长」策略：统计有缓存命中时几乎瞬间完成，
+            // 但用户仍需看到图标转起来的动效，否则会以为没反应。
+            var elapsed = DateTime.UtcNow - _spinStartedAt;
+            var remain = TimeSpan.FromMilliseconds(700) - elapsed;
+            if (remain > TimeSpan.Zero) await Task.Delay(remain);
+
+            if (RefreshIcon.RenderTransform is RotateTransform rt)
+            {
+                rt.BeginAnimation(RotateTransform.AngleProperty, null);
+                rt.Angle = 0;
+            }
+        }
+
+        private DateTime _spinStartedAt = DateTime.UtcNow;
 
         private void BtnOpenData_Click(object sender, RoutedEventArgs e)
         {
@@ -395,6 +436,8 @@ namespace PathwinderMgt.Views
 
             ChkHookshotLog.IsChecked = p.HookshotLogEnabled;
             ChkExcluded.IsChecked = p.Excluded;
+            LoadCpiw(p);
+            LoadCau(p);
             LoadVirtualDevice(p);
             InitVirtGuide();
 
@@ -596,21 +639,64 @@ namespace PathwinderMgt.Views
 
         // ---------------- 位数手动兜底（文档 4.3）----------------
 
-        private void CmbArch_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        private async void CmbArch_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_loading || CmbArch.SelectedItem is not string arch) return;
             if (arch == PeDetector.Arm64) return; // 只是展示项，不允许主动选成 arm64
+            if (_archSwitching) return; // 正在切换，忽略重复触发
+            if (arch == _p.Architecture) return;
+
+            // 重建工作区、拷贝全部位数二进制、重写快捷方式与 ini 都是磁盘 IO，
+            // 放到后台线程执行，避免阻塞 UI 造成切换卡顿。
+            _archSwitching = true;
+            SetArchUiBusy(true);
+
             try
             {
-                _service.ChangeArchitecture(_p, arch);
-                ConfigManager.Save(_cfg);
+                await Task.Run(() =>
+                {
+                    _service.ChangeArchitecture(_p, arch);
+                });
+
                 _dirty = false;
                 TxtArchWarn.Visibility = Visibility.Collapsed;
                 if (CmbArch.Items.Contains(PeDetector.Arm64)) CmbArch.Items.Remove(PeDetector.Arm64);
                 RefreshManagedState();
             }
-            catch (PwException ex) { HandleError(ex); }
-            catch (Exception ex) { HandleGeneric(ex); }
+            catch (PwException ex)
+            {
+                RestoreArchSelectionAfterFailure();
+                HandleError(ex);
+            }
+            catch (Exception ex)
+            {
+                RestoreArchSelectionAfterFailure();
+                HandleGeneric(ex);
+            }
+            finally
+            {
+                _archSwitching = false;
+                SetArchUiBusy(false);
+            }
+        }
+
+        /// <summary>切换失败并回滚记录中的位数后，把下拉框同步回旧值，避免界面显示与实际配置不一致。</summary>
+        private void RestoreArchSelectionAfterFailure()
+        {
+            _loading = true;
+            try { CmbArch.SelectedItem = _p.Architecture; }
+            finally { _loading = false; }
+        }
+
+        /// <summary>位数切换期间显示/隐藏忙碌遮罩并锁定下拉框，防止重复操作。</summary>
+        private void SetArchUiBusy(bool busy)
+        {
+            CmbArch.IsEnabled = !busy;
+            ArchBusyOverlay.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            if (busy)
+            {
+                TxtArchBusy.SetResourceReference(TextBlock.TextProperty, "L_Prog_ArchSwitching");
+            }
         }
 
         // ---------------- 模式切换（立即重写 ini；自定义→统一模式需确认）----------------
@@ -673,6 +759,220 @@ namespace PathwinderMgt.Views
             }
         }
 
+        /// <summary>把 CPIW 字段从当前记录加载到卡片。勾选时展开排除子串下拉框，否则折叠。</summary>
+        private void LoadCpiw(ProgramEntry p)
+        {
+            ChkCpiwEnable.IsChecked = p.CpiwInjectionEnabled;
+            string exclude = (p.CpiwExcludeSubstrings != null && p.CpiwExcludeSubstrings.Count > 0)
+                ? p.CpiwExcludeSubstrings[0]
+                : "--type=compute-only-renderer";
+            exclude = CleanExcludeSubstring(exclude);
+            // 老配置可能已混入 UI 中文后缀，就地覆盖掉脏数据，下次任意保存时自然落盘
+            if (p.CpiwExcludeSubstrings != null && p.CpiwExcludeSubstrings.Count > 0)
+                p.CpiwExcludeSubstrings[0] = exclude;
+            SelectExcludeItem(CmbCpiwExclude, exclude);
+            PanelCpiw.Visibility = p.CpiwInjectionEnabled ? Visibility.Visible : Visibility.Collapsed;
+            TxtCpiwAutoSave.Visibility = Visibility.Collapsed;
+        }
+
+        /// <summary>清理老配置里混入的 UI 中文后缀（双空格/单空格/紧贴中文三种形态都剥掉）。
+        /// 仅保留 --type=xxx 这类 ASCII 子串。</summary>
+        private static string CleanExcludeSubstring(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "--type=compute-only-renderer";
+            // 取第一个非 ASCII 字符之前的部分（中文必然非 ASCII），再去掉尾部空格
+            int cut = raw.Length;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] > 0x7F) { cut = i; break; }
+            }
+            return raw.Substring(0, cut).TrimEnd();
+        }
+
+        /// <summary>把纯子串（如 --type=renderer）映射为下拉框选项索引；未命中时默认选第 0 项。</summary>
+        private static int FindExcludeIndex(ComboBox box, string pureSubstring)
+        {
+            for (int i = 0; i < box.Items.Count; i++)
+            {
+                if (box.Items[i] is ComboBoxItem item &&
+                    string.Equals(item.Tag as string, pureSubstring?.Trim(), StringComparison.Ordinal))
+                    return i;
+            }
+            return 0;
+        }
+
+        private static void SelectExcludeItem(ComboBox box, string pureSubstring)
+        {
+            int idx = FindExcludeIndex(box, pureSubstring);
+            box.SelectedIndex = idx;
+        }
+
+        /// <summary>从当前选中项提取纯子串（读取 ComboBoxItem.Tag）。</summary>
+        private static string GetPureSubstring(ComboBox box)
+        {
+            return (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        }
+
+        private void ChkCpiwEnable_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_loading) return;
+            _p.CpiwInjectionEnabled = ChkCpiwEnable.IsChecked == true;
+            PanelCpiw.Visibility = _p.CpiwInjectionEnabled ? Visibility.Visible : Visibility.Collapsed;
+
+            // 互斥：CPIW 与 CPAUW 同时只能启用一个
+            if (_p.CpiwInjectionEnabled && _p.CauInjectionEnabled)
+            {
+                _p.CauInjectionEnabled = false;
+                _loading = true;
+                try
+                {
+                    ChkCauEnable.IsChecked = false;
+                }
+                finally
+                {
+                    _loading = false;
+                }
+                PanelCau.Visibility = Visibility.Collapsed;
+            }
+            SaveCpiw();
+            if (_p.CpiwInjectionEnabled)
+            {
+                // 连带刷新 CAW 段（已置 false）
+                try { WorkspaceManager.SetCauInjection(_p); } catch { /* 忽略，主保存已处理 */ }
+            }
+        }
+
+        private void LoadCau(ProgramEntry p)
+        {
+            ChkCauEnable.IsChecked = p.CauInjectionEnabled;
+            string exclude = (p.CauExcludeSubstrings != null && p.CauExcludeSubstrings.Count > 0)
+                ? p.CauExcludeSubstrings[0]
+                : "--type=compute-only-renderer";
+            exclude = CleanExcludeSubstring(exclude);
+            if (p.CauExcludeSubstrings != null && p.CauExcludeSubstrings.Count > 0)
+                p.CauExcludeSubstrings[0] = exclude;
+            SelectExcludeItem(CmbCauExclude, exclude);
+            PanelCau.Visibility = p.CauInjectionEnabled ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ChkCauEnable_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_loading) return;
+            _p.CauInjectionEnabled = ChkCauEnable.IsChecked == true;
+            PanelCau.Visibility = _p.CauInjectionEnabled ? Visibility.Visible : Visibility.Collapsed;
+
+            // 互斥：CAW 勾选时取消 CPIW
+            if (_p.CauInjectionEnabled && _p.CpiwInjectionEnabled)
+            {
+                _p.CpiwInjectionEnabled = false;
+                _loading = true;
+                try
+                {
+                    ChkCpiwEnable.IsChecked = false;
+                }
+                finally
+                {
+                    _loading = false;
+                }
+                PanelCpiw.Visibility = Visibility.Collapsed;
+            }
+
+            try
+            {
+                ConfigManager.Save(_cfg);
+                WorkspaceManager.SetCauInjection(_p);
+                if (_p.CauInjectionEnabled)
+                {
+                    // 连带刷新 CPIW 段（已置 false）
+                    WorkspaceManager.SetCpiwInjection(_p);
+                }
+            }
+            catch (Exception ex)
+            {
+                QuietMessageBox.Show(ex.Message, Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageKind.Warning);
+            }
+        }
+
+        /// <summary>CPIW 下拉框选中即保存：剥离中文含义后缀，写入 CpiwExcludeSubstrings，弹出「已自动保存」反馈。</summary>
+        private void CmbCpiwExclude_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            if (_loading) return;
+            string value = GetPureSubstring(CmbCpiwExclude);
+            if (string.IsNullOrWhiteSpace(value)) return;
+
+            // 只编辑列表第一条；旧配置中隐藏的其它条目原样保留
+            var entries = new List<string> { value };
+            if (_p.CpiwExcludeSubstrings != null)
+                for (int i = 1; i < _p.CpiwExcludeSubstrings.Count; i++)
+                    entries.Add(_p.CpiwExcludeSubstrings[i]);
+            _p.CpiwExcludeSubstrings = IniWriter.NormalizeCpiwExcludeSubstrings(entries);
+            SaveCpiw(showFeedback: true);
+        }
+
+        /// <summary>CAW 下拉框选中即保存：剥离中文含义后缀，写入 CauExcludeSubstrings。</summary>
+        private void CmbCauExclude_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+        {
+            if (_loading) return;
+            string value = GetPureSubstring(CmbCauExclude);
+            if (string.IsNullOrWhiteSpace(value)) return;
+
+            var entries = new List<string> { value };
+            if (_p.CauExcludeSubstrings != null)
+                for (int i = 1; i < _p.CauExcludeSubstrings.Count; i++)
+                    entries.Add(_p.CauExcludeSubstrings[i]);
+            _p.CauExcludeSubstrings = IniWriter.NormalizeCpiwExcludeSubstrings(entries);
+
+            try
+            {
+                ConfigManager.Save(_cfg);
+                WorkspaceManager.SetCauInjection(_p);
+            }
+            catch (Exception ex)
+            {
+                QuietMessageBox.Show(Loc.T("L_Prog_ModeUpdateFailed", ex.Message), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+            }
+        }
+
+        /// <summary>持久化 CPIW 配置：保存 config.json + 立即刷新工作区 ini。</summary>
+        /// <param name="showFeedback">是否在右上角弹「已自动保存」提示。勾选开关走静默路径（false），与其它 checkbox 对齐；
+        /// 仅排除子串下拉框失焦编辑走带提示路径（true），与虚拟设备输入框失焦自动保存语义一致。</param>
+        private void SaveCpiw(bool showFeedback = false)
+        {
+            try
+            {
+                ConfigManager.Save(_cfg);
+                WorkspaceManager.SetCpiwInjection(_p);
+                if (showFeedback) ShowCpiwSavedFeedback();
+            }
+            catch (Exception ex)
+            {
+                QuietMessageBox.Show(Loc.T("L_Prog_ModeUpdateFailed", ex.Message), Loc.T("L_Common_Warning"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+            }
+        }
+
+        private System.Windows.Threading.DispatcherTimer _cpiwFeedbackTimer;
+
+        /// <summary>CPIW 卡片右上角"已保存"提示，2 秒后淡出。</summary>
+        private void ShowCpiwSavedFeedback()
+        {
+            TxtCpiwAutoSave.SetResourceReference(TextBlock.TextProperty, "L_Prog_VirtAutoSaved");
+            TxtCpiwAutoSave.Visibility = Visibility.Visible;
+            TxtCpiwAutoSave.BeginAnimation(UIElement.OpacityProperty, null);
+            TxtCpiwAutoSave.Opacity = 1;
+            _cpiwFeedbackTimer?.Stop();
+            _cpiwFeedbackTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _cpiwFeedbackTimer.Tick += (_, _) =>
+            {
+                _cpiwFeedbackTimer.Stop();
+                var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
+                fade.Completed += (_, _) => TxtCpiwAutoSave.Visibility = Visibility.Collapsed;
+                TxtCpiwAutoSave.BeginAnimation(UIElement.OpacityProperty, fade);
+            };
+            _cpiwFeedbackTimer.Start();
+        }
+
         private void ChkHookshotLog_Changed(object sender, RoutedEventArgs e)
         {
             if (_loading) return;
@@ -689,8 +989,7 @@ namespace PathwinderMgt.Views
                     MessageBoxButton.OK, MessageKind.Warning);
             }
         }
-
-        /// <summary>标记为"不管理"：主列表仅保留详情按钮，批量操作自动跳过。已受管时提示已有指令保持不变。</summary>
+        /// <summary>标记为"不管理"：主列表仅保留详情按钮，批量操作自动跳过。已受管时提示已有指令不会改动。</summary>
         private void ChkExcluded_Changed(object sender, RoutedEventArgs e)
         {
             if (_loading) return;
@@ -1001,7 +1300,11 @@ namespace PathwinderMgt.Views
                             _p.OverrideRules ?? new List<Rule>(),
                             _p.RedirectMode,
                             _p.VirtualDevice,
-                            _p.HookshotLogEnabled);
+                            _p.HookshotLogEnabled,
+                            _p.CpiwInjectionEnabled,
+                            _p.CpiwExcludeSubstrings,
+                            _p.CauInjectionEnabled,
+                            _p.CauExcludeSubstrings);
                     }
                     catch { /* ini 写失败不影响 config.json 保存 */ }
                 }

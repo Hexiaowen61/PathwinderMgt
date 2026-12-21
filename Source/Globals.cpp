@@ -15,6 +15,7 @@
 #include "Hooks.h"
 
 #include <cstdint>
+#include <cwctype>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -191,6 +192,29 @@ namespace Pathwinder
       return resolver;
     }
 
+    static const ChildProcessInjectionSettings* g_childProcessInjectionSettings = nullptr;
+    static const ChildProcessInjectionSettings* g_createProcessAsUserInjectionSettings = nullptr;
+
+    void SetChildProcessInjectionSettings(const ChildProcessInjectionSettings* settings)
+    {
+      g_childProcessInjectionSettings = settings;
+    }
+
+    const ChildProcessInjectionSettings* GetChildProcessInjectionSettings(void)
+    {
+      return g_childProcessInjectionSettings;
+    }
+
+    void SetCreateProcessAsUserInjectionSettings(const ChildProcessInjectionSettings* settings)
+    {
+      g_createProcessAsUserInjectionSettings = settings;
+    }
+
+    const ChildProcessInjectionSettings* GetCreateProcessAsUserInjectionSettings(void)
+    {
+      return g_createProcessAsUserInjectionSettings;
+    }
+
     /// Loads the [VirtualDevice] section and feeds it to Hooks::SetVirtualDevice. Each field's
     /// ValueOr() default is an empty wstring so unset settings don't trigger spoofing.
     static void LoadVirtualDeviceSettings(const Infra::Configuration::ConfigurationData& configData)
@@ -225,6 +249,48 @@ namespace Pathwinder
       }
     }
 
+    /// Applies the [ChildProcessInjection] section. Enabled defaults to false. Exclusion substrings
+    /// are stored verbatim and matched case-insensitively against child command lines.
+    static void ApplyProcessInjectionSection(
+        std::wstring_view sectionName,
+        const Infra::Configuration::ConfigurationData& configData,
+        ChildProcessInjectionSettings& settings)
+    {
+      const auto& enabledName =
+          configData[sectionName]
+                    [Strings::kStrConfigurationSettingChildProcessInjectionEnabled];
+      settings.Enabled = enabledName.ValueOr(false);
+
+      settings.ExcludeSubstrings.clear();
+
+      auto exclusionSetting =
+          configData[sectionName]
+                    [Strings::kStrConfigurationSettingChildProcessInjectionExclude];
+      auto maybeExclusions = exclusionSetting.ExtractAllStrings();
+      if (maybeExclusions.has_value())
+      {
+        for (auto& value : *maybeExclusions)
+          settings.ExcludeSubstrings.push_back(std::move(value));
+      }
+
+    }
+
+    void ApplyChildProcessInjectionConfiguration(
+        const Infra::Configuration::ConfigurationData& configData,
+        ChildProcessInjectionSettings& settings)
+    {
+      ApplyProcessInjectionSection(
+          Strings::kStrConfigurationSectionChildProcessInjection, configData, settings);
+    }
+
+    void ApplyCreateProcessAsUserInjectionConfiguration(
+        const Infra::Configuration::ConfigurationData& configData,
+        ChildProcessInjectionSettings& settings)
+    {
+      ApplyProcessInjectionSection(
+          Strings::kStrConfigurationSectionCreateProcessAsUserInjection, configData, settings);
+    }
+
     void Initialize(void)
     {
 #ifndef PATHWINDER_SKIP_CONFIG
@@ -232,6 +298,13 @@ namespace Pathwinder
       Infra::Configuration::ConfigurationData configData = ReadConfigurationFile(configReader);
       EnableLogIfConfigured(configData);
       LoadVirtualDeviceSettings(configData);
+      static ChildProcessInjectionSettings childProcessInjectionSettings{};
+      ApplyChildProcessInjectionConfiguration(configData, childProcessInjectionSettings);
+      SetChildProcessInjectionSettings(&childProcessInjectionSettings);
+      static ChildProcessInjectionSettings createProcessAsUserInjectionSettings{};
+      ApplyCreateProcessAsUserInjectionConfiguration(
+          configData, createProcessAsUserInjectionSettings);
+      SetCreateProcessAsUserInjectionSettings(&createProcessAsUserInjectionSettings);
 
       if (false == configReader.HasErrorMessages())
       {
@@ -239,6 +312,36 @@ namespace Pathwinder
         BuildFilesystemRules(configData);
       }
 #endif
+    }
+
+    bool ChildProcessInjectionSettings::IsExcluded(std::wstring_view commandLine) const
+    {
+      if (true == ExcludeSubstrings.empty()) return false;
+
+      for (const auto& substring : ExcludeSubstrings)
+      {
+        const size_t needleLength = substring.length();
+        if (0 == needleLength) continue;
+        if (needleLength > commandLine.length()) continue;
+
+        // Case-insensitive substring search over an explicit length range (no reliance on a
+        // null terminator, which a std::wstring_view does not guarantee).
+        for (size_t i = 0; i + needleLength <= commandLine.length(); ++i)
+        {
+          bool match = true;
+          for (size_t j = 0; j < needleLength; ++j)
+          {
+            if (std::towlower(commandLine[i + j]) != std::towlower(substring[j]))
+            {
+              match = false;
+              break;
+            }
+          }
+          if (true == match) return true;
+        }
+      }
+
+      return false;
     }
 
     std::unordered_set<std::wstring>& TemporaryPathsToClean(void)

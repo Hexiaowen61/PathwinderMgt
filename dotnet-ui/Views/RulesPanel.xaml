@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              UseLayoutRounding="True" SnapsToDevicePixels="True"
              FontFamily="Microsoft YaHei" FontSize="13">
-    <Grid Background="{DynamicResource Surface}">
+    <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -37,6 +37,13 @@
                 <ListView.ItemContainerStyle>
                     <Style TargetType="ListViewItem" BasedOn="{StaticResource ThemedListViewItem}">
                         <Setter Property="Padding" Value="10,7"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding Enabled}" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextMuted}"/>
+                                <Setter Property="ToolTip" Value="{DynamicResource L_Rules_DisabledTip}"/>
+                            </DataTrigger>
+                        </Style.Triggers>
                     </Style>
                 </ListView.ItemContainerStyle>
                 <ListView.View>
@@ -119,20 +126,32 @@
                     </StackPanel>
                 </StackPanel>
 
-                <!-- 底部一行：排除此目录（直通，不重定向） + 保存 -->
+                <!-- 底部一行：排除此目录（直通，不重定向） + 状态反馈 + 保存 -->
                 <Grid Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="2" Margin="0,12,0,0">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                        <CheckBox Name="ChkExclude" Content="{DynamicResource L_Rules_Exclude}"
-                                  Foreground="{DynamicResource TextBody}"
-                                  ToolTip="{DynamicResource L_Rules_ExcludeTip}"
-                                  Checked="ChkExclude_Changed" Unchecked="ChkExclude_Changed"/>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <CheckBox Name="ChkRuleEnabled" Content="{DynamicResource L_Rules_Enabled}"
+                                      Foreground="{DynamicResource TextBody}"
+                                      ToolTip="{DynamicResource L_Rules_EnabledTip}"
+                                      Checked="ChkRuleEnabled_Changed" Unchecked="ChkRuleEnabled_Changed"
+                                      Margin="0,0,18,0"/>
+                            <CheckBox Name="ChkExclude" Content="{DynamicResource L_Rules_Exclude}"
+                                      Foreground="{DynamicResource TextBody}"
+                                      ToolTip="{DynamicResource L_Rules_ExcludeTip}"
+                                      Checked="ChkExclude_Changed" Unchecked="ChkExclude_Changed"/>
+                        </StackPanel>
                         <TextBlock Name="TxtBlocked" Style="{StaticResource FieldErrorText}" Margin="0,4,0,0"/>
                     </StackPanel>
-                    <Button Grid.Column="1" Style="{StaticResource PrimaryBtn}" Name="BtnSave"
+                    <!-- 操作反馈：删除/保存成功后短暂显示，2 秒后淡出 -->
+                    <TextBlock Grid.Column="1" Name="TxtRuleActionFeedback"
+                               Foreground="{DynamicResource Accent}" FontSize="12"
+                               VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed"/>
+                    <Button Grid.Column="2" Style="{StaticResource PrimaryBtn}" Name="BtnSave"
                             Content="{DynamicResource L_Rules_Save}" Click="BtnSave_Click"
                             VerticalAlignment="Center"/>
                 </Grid>

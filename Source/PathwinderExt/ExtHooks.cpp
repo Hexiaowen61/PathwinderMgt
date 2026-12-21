@@ -15,6 +15,7 @@
 #include <string>
 
 #include <Hookshot/DynamicHook.h>
+#include <Hookshot/HookshotInterface.h>
 #include <Infra/Core/DebugAssert.h>
 #include <Infra/Core/Message.h>
 #include <Infra/Core/Strings.h>
@@ -22,6 +23,7 @@
 
 #include "ApiWindows.h"
 #include "ExtInternal.h"
+#include "Globals.h"
 #include "FileInformationStruct.h"
 #include "FilesystemDirector.h"
 #include "FilesystemExecutor.h"
@@ -34,6 +36,155 @@
 using Pathwinder::Hooks::Ext::FilesystemDirectorInstance;
 using Pathwinder::Hooks::Ext::GetRequestIdentifier;
 using Pathwinder::Hooks::Ext::OpenHandleStoreInstance;
+
+namespace
+{
+  // Cached version-2 Hookshot interface. IHookshot2::InjectNewSuspendedProcess is what lets the
+  // CreateProcessInternalW hook inject a process created through a path that Hookshot's own
+  // CreateProcessW/A hooks do not cover (Chromium/CEF sandboxes). The pointer is owned by Hookshot
+  // and remains valid for the lifetime of the process. Initializes to null; when null the
+  // CreateProcessInternalW hook falls back to a plain pass-through so an old Hookshot that only
+  // exposes v1 can never break process creation.
+  Hookshot::IHookshot2* hookshotInterface2 = nullptr;
+
+  // Set after InjectNewSuspendedProcess raises a native exception. The Hookshot call may have
+  // left its internal state unusable, so this process stops attempting further CPIW injections
+  // and lets later children run uninjected instead of risking another fault or a hang.
+  std::atomic<bool> cpiwInjectionDisabledAfterFault{false};
+
+  // Thread-local re-entrancy guards.
+  //  - `insideCreateProcessW` is set while the CreateProcessW hook is running. Because the real
+  //    CreateProcessW calls CreateProcessInternalW before returning, our InternalW hook would
+  //    otherwise observe that call and try to inject the same child a second time. Hookshot's
+  //    internal CreateProcessW hook has already injected it by then, so the InternalW hook must
+  //    become a pass-through whenever this flag is set. Double-injection wedges the child.
+  //  - `injectingSuspendedProcess` is set while InjectNewSuspendedProcess is executing. That API
+  //    creates a helper Hookshot process via CreateProcess, which can re-enter either of our
+  //    process-creation hooks on this thread; both must pass straight through while it is set.
+  // Thread-local storage is used deliberately instead of a shared lock: the hooks can be entered
+  // re-entrantly on the same thread, and taking a process-wide lock here is precisely the kind of
+  // lock-holding-during-a-system-call that deadlocks the lower-level NtCreateUserProcess hook.
+  thread_local bool insideCreateProcessW = false;
+  thread_local bool insideCreateProcessAsUserW = false;
+  thread_local bool injectingSuspendedProcess = false;
+
+  // RAII helper that sets a thread-local bool for the current scope and restores it afterwards,
+  // including on early return. Keeping this exception- and return-safe is important because the
+  // guarded hooks have multiple early-exit paths.
+  struct ScopedThreadLocalFlag
+  {
+    bool& flag;
+    bool previous;
+
+    explicit ScopedThreadLocalFlag(bool& flagRef) : flag(flagRef), previous(flagRef)
+    {
+      flag = true;
+    }
+
+    ~ScopedThreadLocalFlag(void)
+    {
+      flag = previous;
+    }
+
+    ScopedThreadLocalFlag(const ScopedThreadLocalFlag&) = delete;
+    ScopedThreadLocalFlag& operator=(const ScopedThreadLocalFlag&) = delete;
+  };
+
+  /// Output buffer used to smuggle the std::wstring_view returned by InjectNewSuspendedProcess
+  /// across the SEH boundary. std::wstring_view is trivially copyable (a pointer plus a length),
+  /// so copying it byte-for-byte into this POD and back is well-defined. This avoids constructing
+  /// or destroying any C++ object inside an __try block, which MSVC forbids.
+  struct InjectionErrorBuffer
+  {
+    const wchar_t* data;
+    size_t length;
+  };
+
+  /// Invokes IHookshot2::InjectNewSuspendedProcess inside a structured-exception boundary.
+  /// The virtual method lives in the prebuilt Hookshot DLL and performs a cross-process remote
+  /// injection; for some CEF host processes it can raise a native access violation. Containing
+  /// it here turns that into a clean fail-open signal instead of an unhandled "Windows -
+  /// Application Error" dialog.
+  /// @param [in] hookshot2 Valid IHookshot2 interface pointer (checked by the caller).
+  /// @param [in] processInfo PROCESS_INFORMATION of the suspended child to inject.
+  /// @param [out] error Receives the returned error view on success.
+  /// @return true if the virtual call completed without an SEH exception; false otherwise.
+  static bool TryInjectNewSuspendedProcess(
+      Hookshot::IHookshot2* hookshot2,
+      const PROCESS_INFORMATION* processInfo,
+      std::wstring_view& error)
+  {
+    InjectionErrorBuffer buffer = {nullptr, 0};
+    bool completed = false;
+
+    __try
+    {
+      const std::wstring_view result = hookshot2->InjectNewSuspendedProcess(*processInfo);
+      buffer.data = result.data();
+      buffer.length = result.length();
+      completed = true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+      completed = false;
+    }
+
+    if (true == completed)
+    {
+      error = std::wstring_view(buffer.data, buffer.length);
+    }
+    return completed;
+  }
+
+  /// Resumes a child created with our temporary CREATE_SUSPENDED flag when the caller did not
+  /// request a suspended process. InjectNewSuspendedProcess itself leaves the target suspended.
+  /// ResumeThread is checked here because silently returning a still-suspended child makes the
+  /// parent wait forever with no diagnostic. If the original thread handle is no longer usable,
+  /// retry once through a freshly opened handle for the same thread id.
+  static void ResumeChildIfCallerExpectedRunning(
+      const PROCESS_INFORMATION* processInfo,
+      bool callerRequestedSuspended,
+      const wchar_t* functionName,
+      unsigned int requestIdentifier)
+  {
+    if (true == callerRequestedSuspended) return;
+
+    DWORD resumeResult = ResumeThread(processInfo->hThread);
+    if ((DWORD)-1 != resumeResult) return;
+
+    DWORD resumeError = GetLastError();
+    HANDLE reopenedThread = OpenThread(THREAD_SUSPEND_RESUME, FALSE, processInfo->dwThreadId);
+    if (nullptr != reopenedThread)
+    {
+      resumeResult = ResumeThread(reopenedThread);
+      if ((DWORD)-1 == resumeResult) resumeError = GetLastError();
+      CloseHandle(reopenedThread);
+      if ((DWORD)-1 != resumeResult) return;
+    }
+
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Warning,
+        L"%s(%u): failed to resume child process %lu (thread %lu, lastError=%lu); the child may remain suspended.",
+        functionName,
+        requestIdentifier,
+        processInfo->dwProcessId,
+        processInfo->dwThreadId,
+        resumeError);
+  }
+} // namespace
+
+void Pathwinder::Hooks::InitializeHookshotInterface(Hookshot::IHookshot* hookshot)
+{
+  // Cache the v2 interface if the loaded Hookshot supports it. A null result simply disables the
+  // extra injection path rather than being fatal, so this fork stays compatible with v1.
+  hookshotInterface2 =
+      Hookshot::RequestNewerHookshotInterface<Hookshot::IHookshot2>(hookshot);
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"InitializeHookshotInterface: v2 interface %s.",
+      (nullptr != hookshotInterface2) ? L"available" : L"unavailable");
+}
 
 /// Determines if the specified file exists and is not a directory.
 /// Used to decide whether an overlay-mode image path redirection is safe to apply. The Win32 call
@@ -457,52 +608,67 @@ static std::optional<std::string> RewriteEmbeddedAnsiPaths(
   return ConvertWideStringToAnsi(*rebuilt);
 }
 
-BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
-    LPCWSTR lpApplicationName,
-    LPWSTR lpCommandLine,
-    LPSECURITY_ATTRIBUTES lpProcessAttributes,
-    LPSECURITY_ATTRIBUTES lpThreadAttributes,
-    BOOL bInheritHandles,
-    DWORD dwCreationFlags,
-    LPVOID lpEnvironment,
-    LPCWSTR lpCurrentDirectory,
-    LPSTARTUPINFOW lpStartupInfo,
-    LPPROCESS_INFORMATION lpProcessInformation)
+/// Owns every replacement string produced while redirecting a CreateProcess-family call. It is
+/// returned by #RedirectCreateProcessArguments and must stay alive until the corresponding
+/// CreateProcess call has been made, because the rewritten argument pointers refer into these
+/// strings. Keeping the strings in one object also guarantees they are destroyed together.
+struct CreateProcessRedirectionState
 {
-  // The executable path is supplied either directly as `lpApplicationName`, or as the first token
-  // of `lpCommandLine` when the former is null. Both forms are redirected so that the two remain
-  // consistent. The caller's buffers are never modified: replacement strings are owned by this
-  // function and merely passed to the original function.
-  Infra::Message::OutputFormatted(
-      Infra::Message::ESeverity::Info,
-      L"%s(%u): lpApplicationName=\"%s\", lpCommandLine=\"%s\", lpCurrentDirectory=\"%s\".",
-      GetFunctionName(),
-      GetRequestIdentifier(),
-      (nullptr != lpApplicationName) ? lpApplicationName : L"<null>",
-      (nullptr != lpCommandLine) ? lpCommandLine : L"<null>",
-      (nullptr != lpCurrentDirectory) ? lpCurrentDirectory : L"<null>");
-
   std::optional<std::wstring> applicationNameReplacement;
   std::optional<std::wstring> commandLineReplacement;
+  std::optional<std::wstring> currentDirectoryReplacement;
+  std::wstring rebuiltEnvironmentBlock;
+  LPVOID environmentToUse = nullptr;
   bool imageRedirected = false;
+};
 
+/// Applies filesystem redirection to the path-bearing arguments of a CreateProcess-family call.
+/// This is shared verbatim by the CreateProcessW hook and the CreateProcessInternalW hook so both
+/// entry points keep identical redirection semantics.
+///
+/// All of the work here (rule lookup, file existence queries, logging) is deliberately performed
+/// before the original process-creation function is invoked. No Pathwinder lock is held while the
+/// Windows process-creation machinery runs, which is what keeps the CreateProcessInternalW hook
+/// free of the lock-inversion deadlock that plagues hooking at NtCreateUserProcess.
+/// @param [in] functionName Name of the calling hook, used only for logging.
+/// @param [in] requestIdentifier Invocation identifier, used only for logging.
+/// @param [in,out] lpApplicationName Executable path, replaced in place when redirected.
+/// @param [in,out] lpCommandLine Command line, replaced in place when redirected.
+/// @param [in,out] lpEnvironment Environment block, replaced in place when redirected.
+/// @param [in,out] lpCurrentDirectory Current directory, replaced in place when redirected.
+/// @return State object that owns all replacement storage for the lifetime of the call.
+static CreateProcessRedirectionState RedirectCreateProcessArguments(
+    const wchar_t* functionName,
+    unsigned int requestIdentifier,
+    LPCWSTR& lpApplicationName,
+    LPWSTR& lpCommandLine,
+    LPVOID& lpEnvironment,
+    LPCWSTR& lpCurrentDirectory)
+{
+  CreateProcessRedirectionState state;
+  state.environmentToUse = lpEnvironment;
+
+  // The executable path is supplied either directly as `lpApplicationName`, or as the first token
+  // of `lpCommandLine` when the former is null. Both forms are redirected so that the two remain
+  // consistent. The caller's buffers are never modified: replacement strings are owned by the
+  // returned state and merely passed to the original function.
   if (nullptr != lpApplicationName)
   {
-    applicationNameReplacement = LookupRedirectedImagePath(lpApplicationName);
+    state.applicationNameReplacement = LookupRedirectedImagePath(lpApplicationName);
 
-    if (true == applicationNameReplacement.has_value())
+    if (true == state.applicationNameReplacement.has_value())
     {
-      imageRedirected = true;
+      state.imageRedirected = true;
 
       Infra::Message::OutputFormatted(
           Infra::Message::ESeverity::Info,
           L"%s(%u): Redirecting process image path from \"%s\" to \"%s\".",
-          GetFunctionName(),
-          GetRequestIdentifier(),
+          functionName,
+          requestIdentifier,
           lpApplicationName,
-          applicationNameReplacement->c_str());
+          state.applicationNameReplacement->c_str());
 
-      lpApplicationName = applicationNameReplacement->c_str();
+      lpApplicationName = state.applicationNameReplacement->c_str();
     }
   }
 
@@ -517,12 +683,12 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
   {
     // A path at the first token is the executable image (when lpApplicationName is null), and it
     // is what identifies this process image as redirected.
-    commandLineReplacement = RewriteEmbeddedPaths(
-        lpCommandLine, GetFunctionName(), GetRequestIdentifier(), imageRedirected);
+    state.commandLineReplacement = RewriteEmbeddedPaths(
+        lpCommandLine, functionName, requestIdentifier, state.imageRedirected);
 
-    if (true == commandLineReplacement.has_value())
+    if (true == state.commandLineReplacement.has_value())
     {
-      lpCommandLine = const_cast<LPWSTR>(commandLineReplacement->c_str());
+      lpCommandLine = const_cast<LPWSTR>(state.commandLineReplacement->c_str());
     }
   }
 
@@ -531,8 +697,6 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
   // absent on this machine makes the whole call fail even when the executable was redirected
   // successfully. Unlike an image path, a directory is a valid target here, so its existence check
   // does not exclude directories.
-  std::optional<std::wstring> currentDirectoryReplacement;
-
   if (nullptr != lpCurrentDirectory)
   {
     const Pathwinder::FileOperationInstruction instruction =
@@ -558,31 +722,22 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
         Infra::Message::OutputFormatted(
             Infra::Message::ESeverity::Info,
             L"%s(%u): Redirecting current directory from \"%s\" to \"%s\".",
-            GetFunctionName(),
-            GetRequestIdentifier(),
+            functionName,
+            requestIdentifier,
             lpCurrentDirectory,
             redirectedDirectory.c_str());
 
-        currentDirectoryReplacement = std::move(redirectedDirectory);
-        lpCurrentDirectory = currentDirectoryReplacement->c_str();
+        state.currentDirectoryReplacement = std::move(redirectedDirectory);
+        lpCurrentDirectory = state.currentDirectoryReplacement->c_str();
       }
     }
   }
 
   // Rewrite the environment block so that child processes which derive data paths from
   // environment variables (e.g. %APPDATA%, %LOCALAPPDATA%, %USERPROFILE%, %TEMP%) also see
-  // the redirected locations. Newer WeChatAppEx builds no longer receive every data directory
-  // through the command line; they derive some from environment variables and open them directly
-  // without going through any hook. Leaving those pointing at the origin drive (where the data
-  // does not exist) makes the child process abort right after start.
-  //
-  // This is only done when the child process image itself was redirected. Otherwise unrelated
-  // applications (e.g. browsers launched from their own install directory) would inherit
-  // APPDATA/LOCALAPPDATA pointing at another application's redirected data store and break.
-  std::wstring rebuiltEnvironmentBlock;
-  LPVOID environmentToUse = lpEnvironment;
-
-  if (imageRedirected)
+  // the redirected locations. This is only done when the child process image itself was
+  // redirected, so unrelated applications do not inherit another application's data store.
+  if (true == state.imageRedirected)
   {
     LPWCH envBlock = nullptr;
     bool mustFreeEnvBlock = false;
@@ -599,7 +754,7 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
 
     if (nullptr != envBlock)
     {
-      rebuiltEnvironmentBlock.reserve(32768);
+      state.rebuiltEnvironmentBlock.reserve(32768);
       bool rewroteAny = false;
 
       for (LPWSTR entry = envBlock; L'\0' != *entry;)
@@ -611,7 +766,6 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
         {
           const std::wstring_view value = entryView.substr(eqPos + 1);
 
-          // Only rewrite values that look like absolute drive-letter paths.
           if (value.size() >= 3 && 0 != iswalpha(value[0]) && L':' == value[1] &&
               (L'\\' == value[2] || L'/' == value[2]))
           {
@@ -627,16 +781,16 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
               redirectedPath.remove_prefix(
                   Pathwinder::Strings::PathGetWindowsNamespacePrefix(redirectedPath).length());
 
-              rebuiltEnvironmentBlock.append(entryView.substr(0, eqPos + 1));
-              rebuiltEnvironmentBlock.append(redirectedPath);
-              rebuiltEnvironmentBlock.push_back(L'\0');
+              state.rebuiltEnvironmentBlock.append(entryView.substr(0, eqPos + 1));
+              state.rebuiltEnvironmentBlock.append(redirectedPath);
+              state.rebuiltEnvironmentBlock.push_back(L'\0');
               rewroteAny = true;
 
               Infra::Message::OutputFormatted(
                   Infra::Message::ESeverity::Info,
                   L"%s(%u): Redirecting environment variable \"%.*s\" from \"%.*s\" to \"%s\".",
-                  GetFunctionName(),
-                  GetRequestIdentifier(),
+                  functionName,
+                  requestIdentifier,
                   static_cast<int>(eqPos),
                   entryView.data(),
                   static_cast<int>(value.length()),
@@ -649,12 +803,12 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
           }
         }
 
-        rebuiltEnvironmentBlock.append(entryView);
-        rebuiltEnvironmentBlock.push_back(L'\0');
+        state.rebuiltEnvironmentBlock.append(entryView);
+        state.rebuiltEnvironmentBlock.push_back(L'\0');
         entry += entryView.size() + 1;
       }
 
-      rebuiltEnvironmentBlock.push_back(L'\0');
+      state.rebuiltEnvironmentBlock.push_back(L'\0');
 
       if (mustFreeEnvBlock)
       {
@@ -663,18 +817,20 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
 
       if (rewroteAny)
       {
-        environmentToUse = rebuiltEnvironmentBlock.data();
+        state.environmentToUse = state.rebuiltEnvironmentBlock.data();
       }
     }
   }
 
-  // A redirected application may start helper processes from inside a redirection target
-  // directory. Such a child is part of the redirected application, but it runs in a new process
-  // that only takes part in the redirection if Hookshot injects it, and Hookshot requires an
-  // authorization marker next to the child executable. Application updates replace the contents of
-  // their own directories and thereby remove markers that were placed there previously, which is
-  // why a marker is ensured here, before the process is actually created and before Hookshot's own
-  // hook gets a chance to attempt the injection.
+  return state;
+}
+
+/// Ensures the child process described by the (already redirected) arguments carries an
+/// authorization marker so Hookshot is willing to inject it. Shared by both process-creation
+/// hooks. @param [in] lpApplicationName Explicit application name, if any. @param [in] lpCommandLine
+/// Command line, used for the image path when the application name is null.
+static void EnsureChildInjectionAuthorized(LPCWSTR lpApplicationName, LPWSTR lpCommandLine)
+{
   std::wstring_view childImagePath;
 
   if (nullptr != lpApplicationName)
@@ -691,6 +847,108 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
   {
     EnsureChildProcessInjectionAuthorized(childImagePath);
   }
+}
+
+/// Determines whether Hookshot is authorized to inject a process whose image is at the given path.
+/// Hookshot checks for either an application-specific <exe>.hookshot marker or a directory-wide
+/// .hookshot marker. The CreateProcessInternalW hook uses this to decide whether a child that was
+/// created outside Hookshot's CreateProcessW/A hooks needs Pathwinder to inject it explicitly.
+/// @param [in] imagePath Absolute path of the child process executable.
+/// @return true if an authorization marker exists for this image.
+static bool HasInjectionAuthorization(std::wstring_view imagePath)
+{
+  if (imagePath.empty()) return false;
+
+  const DWORD lastError = GetLastError();
+
+  std::wstring applicationMarker(imagePath);
+  applicationMarker.append(L".hookshot");
+  const DWORD appAttrs = GetFileAttributesW(applicationMarker.c_str());
+
+  if (INVALID_FILE_ATTRIBUTES != appAttrs)
+  {
+    SetLastError(lastError);
+    return true;
+  }
+
+  const size_t lastSeparator = imagePath.find_last_of(L"\\/");
+
+  if (std::wstring_view::npos != lastSeparator)
+  {
+    std::wstring directoryMarker(imagePath.substr(0, lastSeparator));
+    directoryMarker.append(L"\\.hookshot");
+    const DWORD dirAttrs = GetFileAttributesW(directoryMarker.c_str());
+
+    if (INVALID_FILE_ATTRIBUTES != dirAttrs)
+    {
+      SetLastError(lastError);
+      return true;
+    }
+  }
+
+  SetLastError(lastError);
+  return false;
+}
+
+BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation)
+{
+  // While InjectNewSuspendedProcess runs, Hookshot spawns its own helper process. Let that
+  // creation pass straight through so we neither redirect it nor attempt to inject it.
+  if (true == injectingSuspendedProcess)
+  {
+    return Original(
+        lpApplicationName,
+        lpCommandLine,
+        lpProcessAttributes,
+        lpThreadAttributes,
+        bInheritHandles,
+        dwCreationFlags,
+        lpEnvironment,
+        lpCurrentDirectory,
+        lpStartupInfo,
+        lpProcessInformation);
+  }
+
+  // Mark the thread for the duration of this call. The real CreateProcessW (reached via Original)
+  // calls CreateProcessInternalW before returning; our InternalW hook must become a pass-through
+  // for that nested call, otherwise the child would be injected twice and hang.
+  ScopedThreadLocalFlag guard(insideCreateProcessW);
+
+  // The executable path is supplied either directly as `lpApplicationName`, or as the first token
+  // of `lpCommandLine` when the former is null. Both forms are redirected so that the two remain
+  // consistent. The caller's buffers are never modified.
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): lpApplicationName=\"%s\", lpCommandLine=\"%s\", lpCurrentDirectory=\"%s\".",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      (nullptr != lpApplicationName) ? lpApplicationName : L"<null>",
+      (nullptr != lpCommandLine) ? lpCommandLine : L"<null>",
+      (nullptr != lpCurrentDirectory) ? lpCurrentDirectory : L"<null>");
+
+  // Owns all replacement strings until after Original returns.
+  const CreateProcessRedirectionState state = RedirectCreateProcessArguments(
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      lpApplicationName,
+      lpCommandLine,
+      lpEnvironment,
+      lpCurrentDirectory);
+
+  // A redirected application may start helper processes from inside a redirection target
+  // directory. Ensure such a child has the authorization marker Hookshot needs before it is
+  // created and before Hookshot's own hook attempts injection.
+  EnsureChildInjectionAuthorized(lpApplicationName, lpCommandLine);
 
   const BOOL callSucceeded = Original(
       lpApplicationName,
@@ -699,7 +957,7 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
       lpThreadAttributes,
       bInheritHandles,
       dwCreationFlags,
-      environmentToUse,
+      state.environmentToUse,
       lpCurrentDirectory,
       lpStartupInfo,
       lpProcessInformation);
@@ -719,6 +977,529 @@ BOOL Pathwinder::Hooks::DynamicHook_CreateProcessW::Hook(
 
   return callSucceeded;
 }
+
+BOOL Pathwinder::Hooks::DynamicHook_CreateProcessInternalW::Hook(
+    HANDLE hToken,
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation,
+    PHANDLE hNewToken)
+{
+  // Pass straight through in two situations:
+  //  1. An outer CreateProcessW hook is already handling this call. The real CreateProcessW calls
+  //     CreateProcessInternalW, and Hookshot's own CreateProcessW hook has already arranged
+  //     injection for that child. Injecting again here would hang the child.
+  //  2. We are inside our own InjectNewSuspendedProcess call, whose helper process creation must
+  //     not recurse back into either process-creation hook.
+  if ((true == insideCreateProcessW) || (true == injectingSuspendedProcess))
+  {
+    return Original(
+        hToken,
+        lpApplicationName,
+        lpCommandLine,
+        lpProcessAttributes,
+        lpThreadAttributes,
+        bInheritHandles,
+        dwCreationFlags,
+        lpEnvironment,
+        lpCurrentDirectory,
+        lpStartupInfo,
+        lpProcessInformation,
+        hNewToken);
+  }
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): Direct CreateProcessInternalW call: lpApplicationName=\"%s\", lpCommandLine=\"%s\".",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      (nullptr != lpApplicationName) ? lpApplicationName : L"<null>",
+      (nullptr != lpCommandLine) ? lpCommandLine : L"<null>");
+
+  // Check exclusions before doing any redirection, environment rebuilding or marker work. An
+  // excluded child must be a true pass-through: the original CPW path left compute-only renderers
+  // stable, while running the CPIW pre-processing on them was followed by repeat ACE.dll crashes.
+  // None of those changes can help an uninjected process anyway, and a partial rewrite is not
+  // "untouched".
+  if (nullptr != lpCommandLine)
+  {
+    const auto* cpiwSettings = Pathwinder::Globals::GetChildProcessInjectionSettings();
+    if ((nullptr != cpiwSettings) &&
+        (true == cpiwSettings->IsExcluded(std::wstring_view(lpCommandLine))))
+    {
+      Infra::Message::OutputFormatted(
+          Infra::Message::ESeverity::Info,
+          L"%s(%u): Child command line matched a ChildProcessInjection exclusion; passing through without injection: \"%s\".",
+          GetFunctionName(),
+          GetRequestIdentifier(),
+          lpCommandLine);
+      return Original(
+          hToken,
+          lpApplicationName,
+          lpCommandLine,
+          lpProcessAttributes,
+          lpThreadAttributes,
+          bInheritHandles,
+          dwCreationFlags,
+          lpEnvironment,
+          lpCurrentDirectory,
+          lpStartupInfo,
+          lpProcessInformation,
+          hNewToken);
+    }
+  }
+
+  // Apply exactly the same redirection as the CreateProcessW hook, including marker creation for
+  // helper binaries. All heavy work happens here, before Original is invoked, so no Pathwinder
+  // lock is held while the process-creation system call runs.
+  const CreateProcessRedirectionState state = RedirectCreateProcessArguments(
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      lpApplicationName,
+      lpCommandLine,
+      lpEnvironment,
+      lpCurrentDirectory);
+
+  EnsureChildInjectionAuthorized(lpApplicationName, lpCommandLine);
+
+  // Determine the child image path after redirection. Injection is only meaningful when Hookshot
+  // has been authorized to act on that image (the manager or this kernel placed a marker there).
+  // For an unauthorized image we must NOT force CREATE_SUSPENDED, otherwise a failed injection
+  // would leave an unrelated process permanently suspended.
+  std::wstring_view childImagePath;
+
+  if (nullptr != lpApplicationName)
+  {
+    childImagePath = lpApplicationName;
+  }
+  else if (nullptr != lpCommandLine)
+  {
+    childImagePath = FirstCommandLineToken(lpCommandLine);
+  }
+
+  // A child that the caller created with CREATE_SUSPENDED is still eligible for explicit injection.
+  // Hookshot's InjectNewSuspendedProcess resumes the target thread only to run its payload and
+  // leaves it suspended again when it returns; Pathwinder then preserves the caller's suspend
+  // request. Skipping all caller-suspended children fixed an injection-retry storm in one process
+  // but left identity/sync renderers (for example AdobeCollabSync's collab-renderer) uninjected,
+  // so their writes went to the real source directory. That is worse: the child that cannot be
+  // synchronized is allowed to run normally, and after one reported injection failure the latch
+  // below turns off further explicit attempts only for this process. Later children then pass
+  // through once instead of every retry repeating a failing remote injection.
+  const bool callerRequestedSuspended = (0 != (dwCreationFlags & CREATE_SUSPENDED));
+  const auto* injectionSettings = Pathwinder::Globals::GetChildProcessInjectionSettings();
+  const bool needsExplicitInjection =
+      (nullptr != hookshotInterface2) &&
+      (nullptr != injectionSettings) &&
+      (false == cpiwInjectionDisabledAfterFault.load(std::memory_order_acquire)) &&
+      injectionSettings->Enabled &&
+      HasInjectionAuthorization(childImagePath);
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): CPIW decision: flags=0x%08lX suspended=%d interface=%d settings=%d fault=%d "
+      L"enabled=%d auth=%d excluded=%d -> inject=%d child=\"%.*s\".",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      static_cast<unsigned long>(dwCreationFlags),
+      static_cast<int>(callerRequestedSuspended),
+      static_cast<int>(nullptr != hookshotInterface2),
+      static_cast<int>(nullptr != injectionSettings),
+      static_cast<int>(cpiwInjectionDisabledAfterFault.load(std::memory_order_acquire)),
+      static_cast<int>((nullptr != injectionSettings) && injectionSettings->Enabled),
+      static_cast<int>(HasInjectionAuthorization(childImagePath)),
+      static_cast<int>((nullptr != injectionSettings) &&
+                       (nullptr != lpCommandLine) &&
+                       injectionSettings->IsExcluded(std::wstring_view(lpCommandLine))),
+      static_cast<int>(needsExplicitInjection),
+      static_cast<int>(childImagePath.size()),
+      childImagePath.data());
+
+  // CREATE_SUSPENDED is required so the child cannot execute any code (and therefore cannot write
+  // through a redirected path) before Hookshot has injected it. Preserve the caller's own request
+  // so a caller that intentionally wanted a suspended process stays suspended after injection.
+  const DWORD creationFlagsToUse =
+      (true == needsExplicitInjection) ? (dwCreationFlags | CREATE_SUSPENDED) : dwCreationFlags;
+
+  const BOOL callSucceeded = Original(
+      hToken,
+      lpApplicationName,
+      lpCommandLine,
+      lpProcessAttributes,
+      lpThreadAttributes,
+      bInheritHandles,
+      creationFlagsToUse,
+      state.environmentToUse,
+      lpCurrentDirectory,
+      lpStartupInfo,
+      lpProcessInformation,
+      hNewToken);
+
+  const DWORD lastError = GetLastError();
+
+  if (FALSE == callSucceeded)
+  {
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Info,
+        L"%s(%u): CreateProcessInternalW returned FALSE (lastError=%lu).",
+        GetFunctionName(),
+        GetRequestIdentifier(),
+        lastError);
+    SetLastError(lastError);
+    return FALSE;
+  }
+
+  // Nothing to inject: hand the successfully created (and possibly still suspended, exactly as the
+  // caller asked) process straight back.
+  if (false == needsExplicitInjection)
+  {
+    SetLastError(lastError);
+    return TRUE;
+  }
+
+  // Set the guard so any process creation performed inside InjectNewSuspendedProcess passes
+  // through both hooks untouched.
+  ScopedThreadLocalFlag guard(injectingSuspendedProcess);
+
+  // IHookshot2::InjectNewSuspendedProcess is a virtual method implemented inside the prebuilt
+  // Hookshot DLL. It performs a cross-process remote injection into a freshly suspended child,
+  // which for certain Chromium/CEF host processes can raise a native access violation (for
+  // example reading address -1). An uncaught SEH exception escaping this hook surfaces as a
+  // "Windows - Application Error" dialog and can also tear down the parent. Isolate the call in
+  // an SEH boundary so any such violation is contained: on failure we fail open (resume and hand
+  // the process back unchanged) instead of crashing or terminating it. The successful path is
+  // byte-for-byte identical to before.
+  std::wstring_view injectionError;
+  if (false == TryInjectNewSuspendedProcess(hookshotInterface2, lpProcessInformation, injectionError))
+  {
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Warning,
+        L"%s(%u): InjectNewSuspendedProcess raised a native exception for child %lu; "
+        L"failing open (leaving the process uninjected but running).",
+        GetFunctionName(),
+        GetRequestIdentifier(),
+        lpProcessInformation->dwProcessId);
+
+    // Do not call into Hookshot again in this process: the fault may have interrupted it while
+    // it held internal state. Later direct-CPIW children will take the normal pass-through path.
+    cpiwInjectionDisabledAfterFault.store(true, std::memory_order_release);
+    ResumeChildIfCallerExpectedRunning(
+        lpProcessInformation, callerRequestedSuspended, GetFunctionName(), GetRequestIdentifier());
+    SetLastError(lastError);
+    return TRUE;
+  }
+
+  if (false == injectionError.empty())
+  {
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Warning,
+        L"%s(%u): Failed to inject suspended child process %lu: \"%.*s\". Failing open (uninjected).",
+        GetFunctionName(),
+        GetRequestIdentifier(),
+        lpProcessInformation->dwProcessId,
+        static_cast<int>(injectionError.length()),
+        injectionError.data());
+
+    // A reported injection failure is not known to be recoverable in the target: Hookshot may
+    // already have half-installed its payload. Retrying on every child launched by the parent
+    // turns one damaged child into a CPU-consuming spawn storm (the AcroCEF fault repeated the
+    // same error hundreds of times). Latch this process into the same fail-open state used for
+    // an SEH fault so later children are passed through untouched.
+    cpiwInjectionDisabledAfterFault.store(true, std::memory_order_release);
+
+    // Keep the child alive. Killing it here turns a recoverable failed injection into an
+    // application-visible crash/restart loop. The failure may leave that child unredirected, but
+    // process creation still succeeds and the normal caller semantics remain intact.
+    ResumeChildIfCallerExpectedRunning(
+        lpProcessInformation, callerRequestedSuspended, GetFunctionName(), GetRequestIdentifier());
+    SetLastError(lastError);
+    return TRUE;
+  }
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): Injected suspended child process %lu successfully.",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      lpProcessInformation->dwProcessId);
+
+  // Only resume a process the caller expected to be running. A caller that requested
+  // CREATE_SUSPENDED still gets a suspended (now injected) process.
+  ResumeChildIfCallerExpectedRunning(
+      lpProcessInformation, callerRequestedSuspended, GetFunctionName(), GetRequestIdentifier());
+
+  SetLastError(lastError);
+  return TRUE;
+}
+
+BOOL Pathwinder::Hooks::DynamicHook_CreateProcessAsUserW::Hook(
+    HANDLE hToken,
+    LPCWSTR lpApplicationName,
+    LPWSTR lpCommandLine,
+    LPSECURITY_ATTRIBUTES lpProcessAttributes,
+    LPSECURITY_ATTRIBUTES lpThreadAttributes,
+    BOOL bInheritHandles,
+    DWORD dwCreationFlags,
+    LPVOID lpEnvironment,
+    LPCWSTR lpCurrentDirectory,
+    LPSTARTUPINFOW lpStartupInfo,
+    LPPROCESS_INFORMATION lpProcessInformation)
+{
+  // Pass straight through in two situations:
+  //  1. An outer CreateProcessW hook is already handling this call. The real CreateProcessW calls
+  //     CreateProcessInternalW, and Hookshot's own CreateProcessW hook has already arranged
+  //     injection for that child. Injecting again here would hang the child.
+  //  2. We are inside our own InjectNewSuspendedProcess call, whose helper process creation must
+  //     not recurse back into either process-creation hook.
+  if ((true == insideCreateProcessAsUserW) || (true == injectingSuspendedProcess))
+  {
+    return Original(
+        hToken,
+        lpApplicationName,
+        lpCommandLine,
+        lpProcessAttributes,
+        lpThreadAttributes,
+        bInheritHandles,
+        dwCreationFlags,
+        lpEnvironment,
+        lpCurrentDirectory,
+        lpStartupInfo,
+        lpProcessInformation);
+  }
+
+  // Any CAUW call made below through our own original call / injection helper must not reenter
+  // this hook recursively. The flag is restored automatically on every return path.
+  ScopedThreadLocalFlag insideGuard(insideCreateProcessAsUserW);
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): Direct CreateProcessAsUserW call: lpApplicationName=\"%s\", lpCommandLine=\"%s\".",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      (nullptr != lpApplicationName) ? lpApplicationName : L"<null>",
+      (nullptr != lpCommandLine) ? lpCommandLine : L"<null>");
+
+  // Check exclusions before doing any redirection, environment rebuilding or marker work. An
+  // excluded child must be a true pass-through: the original CPW path left compute-only renderers
+  // stable, while running the CPIW pre-processing on them was followed by repeat ACE.dll crashes.
+  // None of those changes can help an uninjected process anyway, and a partial rewrite is not
+  // "untouched".
+  if (nullptr != lpCommandLine)
+  {
+    const auto* cauSettings = Pathwinder::Globals::GetCreateProcessAsUserInjectionSettings();
+    if ((nullptr != cauSettings) &&
+        (true == cauSettings->IsExcluded(std::wstring_view(lpCommandLine))))
+    {
+      Infra::Message::OutputFormatted(
+          Infra::Message::ESeverity::Info,
+          L"%s(%u): Child command line matched a CreateProcessAsUserInjection exclusion; passing through without injection: \"%s\".",
+          GetFunctionName(),
+          GetRequestIdentifier(),
+          lpCommandLine);
+      return Original(
+          hToken,
+          lpApplicationName,
+          lpCommandLine,
+          lpProcessAttributes,
+          lpThreadAttributes,
+          bInheritHandles,
+          dwCreationFlags,
+          lpEnvironment,
+          lpCurrentDirectory,
+          lpStartupInfo,
+          lpProcessInformation);
+    }
+  }
+
+  // Apply exactly the same redirection as the CreateProcessW hook, including marker creation for
+  // helper binaries. All heavy work happens here, before Original is invoked, so no Pathwinder
+  // lock is held while the process-creation system call runs.
+  const CreateProcessRedirectionState state = RedirectCreateProcessArguments(
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      lpApplicationName,
+      lpCommandLine,
+      lpEnvironment,
+      lpCurrentDirectory);
+
+  EnsureChildInjectionAuthorized(lpApplicationName, lpCommandLine);
+
+  // Determine the child image path after redirection. Injection is only meaningful when Hookshot
+  // has been authorized to act on that image (the manager or this kernel placed a marker there).
+  // For an unauthorized image we must NOT force CREATE_SUSPENDED, otherwise a failed injection
+  // would leave an unrelated process permanently suspended.
+  std::wstring_view childImagePath;
+
+  if (nullptr != lpApplicationName)
+  {
+    childImagePath = lpApplicationName;
+  }
+  else if (nullptr != lpCommandLine)
+  {
+    childImagePath = FirstCommandLineToken(lpCommandLine);
+  }
+
+  // A child that the caller created with CREATE_SUSPENDED is still eligible for explicit injection.
+  // Hookshot's InjectNewSuspendedProcess resumes the target thread only to run its payload and
+  // leaves it suspended again when it returns; Pathwinder then preserves the caller's suspend
+  // request. Skipping all caller-suspended children fixed an injection-retry storm in one process
+  // but left identity/sync renderers (for example AdobeCollabSync's collab-renderer) uninjected,
+  // so their writes went to the real source directory. That is worse: the child that cannot be
+  // synchronized is allowed to run normally, and after one reported injection failure the latch
+  // below turns off further explicit attempts only for this process. Later children then pass
+  // through once instead of every retry repeating a failing remote injection.
+  const bool callerRequestedSuspended = (0 != (dwCreationFlags & CREATE_SUSPENDED));
+  const auto* injectionSettings = Pathwinder::Globals::GetCreateProcessAsUserInjectionSettings();
+  const bool needsExplicitInjection =
+      (nullptr != hookshotInterface2) &&
+      (nullptr != injectionSettings) &&
+      (false == cpiwInjectionDisabledAfterFault.load(std::memory_order_acquire)) &&
+      injectionSettings->Enabled &&
+      HasInjectionAuthorization(childImagePath);
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): CAUW decision: flags=0x%08lX suspended=%d interface=%d settings=%d fault=%d "
+      L"enabled=%d auth=%d excluded=%d -> inject=%d child=\"%.*s\".",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      static_cast<unsigned long>(dwCreationFlags),
+      static_cast<int>(callerRequestedSuspended),
+      static_cast<int>(nullptr != hookshotInterface2),
+      static_cast<int>(nullptr != injectionSettings),
+      static_cast<int>(cpiwInjectionDisabledAfterFault.load(std::memory_order_acquire)),
+      static_cast<int>((nullptr != injectionSettings) && injectionSettings->Enabled),
+      static_cast<int>(HasInjectionAuthorization(childImagePath)),
+      static_cast<int>((nullptr != injectionSettings) &&
+                       (nullptr != lpCommandLine) &&
+                       injectionSettings->IsExcluded(std::wstring_view(lpCommandLine))),
+      static_cast<int>(needsExplicitInjection),
+      static_cast<int>(childImagePath.size()),
+      childImagePath.data());
+
+  // CREATE_SUSPENDED is required so the child cannot execute any code (and therefore cannot write
+  // through a redirected path) before Hookshot has injected it. Preserve the caller's own request
+  // so a caller that intentionally wanted a suspended process stays suspended after injection.
+  const DWORD creationFlagsToUse =
+      (true == needsExplicitInjection) ? (dwCreationFlags | CREATE_SUSPENDED) : dwCreationFlags;
+
+  const BOOL callSucceeded = Original(
+      hToken,
+      lpApplicationName,
+      lpCommandLine,
+      lpProcessAttributes,
+      lpThreadAttributes,
+      bInheritHandles,
+      creationFlagsToUse,
+      state.environmentToUse,
+      lpCurrentDirectory,
+      lpStartupInfo,
+      lpProcessInformation);
+
+  const DWORD lastError = GetLastError();
+
+  if (FALSE == callSucceeded)
+  {
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Info,
+        L"%s(%u): CreateProcessAsUserW returned FALSE (lastError=%lu).",
+        GetFunctionName(),
+        GetRequestIdentifier(),
+        lastError);
+    SetLastError(lastError);
+    return FALSE;
+  }
+
+  // Nothing to inject: hand the successfully created (and possibly still suspended, exactly as the
+  // caller asked) process straight back.
+  if (false == needsExplicitInjection)
+  {
+    SetLastError(lastError);
+    return TRUE;
+  }
+
+  // Set the guard so any process creation performed inside InjectNewSuspendedProcess passes
+  // through both hooks untouched.
+  ScopedThreadLocalFlag guard(injectingSuspendedProcess);
+
+  // IHookshot2::InjectNewSuspendedProcess is a virtual method implemented inside the prebuilt
+  // Hookshot DLL. It performs a cross-process remote injection into a freshly suspended child,
+  // which for certain Chromium/CEF host processes can raise a native access violation (for
+  // example reading address -1). An uncaught SEH exception escaping this hook surfaces as a
+  // "Windows - Application Error" dialog and can also tear down the parent. Isolate the call in
+  // an SEH boundary so any such violation is contained: on failure we fail open (resume and hand
+  // the process back unchanged) instead of crashing or terminating it. The successful path is
+  // byte-for-byte identical to before.
+  std::wstring_view injectionError;
+  if (false == TryInjectNewSuspendedProcess(hookshotInterface2, lpProcessInformation, injectionError))
+  {
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Warning,
+        L"%s(%u): InjectNewSuspendedProcess raised a native exception for child %lu; "
+        L"failing open (leaving the process uninjected but running).",
+        GetFunctionName(),
+        GetRequestIdentifier(),
+        lpProcessInformation->dwProcessId);
+
+    // Do not call into Hookshot again in this process: the fault may have interrupted it while
+    // it held internal state. Later direct-CreateProcessAsUserW children will take the normal pass-through path.
+    cpiwInjectionDisabledAfterFault.store(true, std::memory_order_release);
+    ResumeChildIfCallerExpectedRunning(
+        lpProcessInformation, callerRequestedSuspended, GetFunctionName(), GetRequestIdentifier());
+    SetLastError(lastError);
+    return TRUE;
+  }
+
+  if (false == injectionError.empty())
+  {
+    Infra::Message::OutputFormatted(
+        Infra::Message::ESeverity::Warning,
+        L"%s(%u): Failed to inject suspended child process %lu: \"%.*s\". Failing open (uninjected).",
+        GetFunctionName(),
+        GetRequestIdentifier(),
+        lpProcessInformation->dwProcessId,
+        static_cast<int>(injectionError.length()),
+        injectionError.data());
+
+    // A reported injection failure is not known to be recoverable in the target: Hookshot may
+    // already have half-installed its payload. Retrying on every child launched by the parent
+    // turns one damaged child into a CPU-consuming spawn storm (the AcroCEF fault repeated the
+    // same error hundreds of times). Latch this process into the same fail-open state used for
+    // an SEH fault so later children are passed through untouched.
+    cpiwInjectionDisabledAfterFault.store(true, std::memory_order_release);
+
+    // Keep the child alive. Killing it here turns a recoverable failed injection into an
+    // application-visible crash/restart loop. The failure may leave that child unredirected, but
+    // process creation still succeeds and the normal caller semantics remain intact.
+    ResumeChildIfCallerExpectedRunning(
+        lpProcessInformation, callerRequestedSuspended, GetFunctionName(), GetRequestIdentifier());
+    SetLastError(lastError);
+    return TRUE;
+  }
+
+  Infra::Message::OutputFormatted(
+      Infra::Message::ESeverity::Info,
+      L"%s(%u): Injected suspended child process %lu successfully.",
+      GetFunctionName(),
+      GetRequestIdentifier(),
+      lpProcessInformation->dwProcessId);
+
+  // Only resume a process the caller expected to be running. A caller that requested
+  // CREATE_SUSPENDED still gets a suspended (now injected) process.
+  ResumeChildIfCallerExpectedRunning(
+      lpProcessInformation, callerRequestedSuspended, GetFunctionName(), GetRequestIdentifier());
+
+  SetLastError(lastError);
+  return TRUE;
+}
+
 HINSTANCE Pathwinder::Hooks::DynamicHook_ShellExecuteA::Hook(
     HWND hwnd,
     LPCSTR lpOperation,

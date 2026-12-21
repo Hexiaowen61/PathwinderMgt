@@ -35,11 +35,29 @@ namespace PathwinderMgt.Views
 
         private void UpdateTitle()
         {
-            var ver = Assembly.GetExecutingAssembly().GetName().Version;
-            string shortVersion = ver != null ? $"{ver.Major}.{ver.Minor}.{ver.Build}" : "1.0.0";
+            // 用 UpdateChecker.CurrentVersion 而不是 Assembly.GetName().Version：
+            // 程序集名 Version 在 -beta 后缀下会被 CLR 强制剥离，丢失预发布标记。
+            var semVer = UpdateChecker.CurrentVersion;
+            // 显示文案：1.2.1-beta → "1.2.1 测试版"；正式版 1.2.1 → "1.2.1"
+            string shortVersion = semVer.IsStable
+                ? $"{semVer.Major}.{semVer.Minor}.{semVer.Patch}"
+                : $"{semVer.Major}.{semVer.Minor}.{semVer.Patch} {PreReleaseDisplayName(semVer.PreRelease)}";
             Title = Loc.T("L_About_TitleVersion", shortVersion);
             // 「基本信息」卡片里的版本行与标题保持一致
             TxtVersion.Text = Loc.T("L_About_Version", shortVersion);
+        }
+
+        /// <summary>把 -beta / -alpha / -rc 之类的预发布后缀渲染成中文文案。</summary>
+        private static string PreReleaseDisplayName(string pre)
+        {
+            if (string.IsNullOrWhiteSpace(pre)) return "";
+            switch (pre.Trim().ToLowerInvariant())
+            {
+                case "alpha": return "内测版";
+                case "beta": return "测试版";
+                case "rc": return "候选版";
+                default: return pre.Trim();
+            }
         }
 
         /// <summary>语言切换：重设窗口标题与更新记录（缺失提示文案随语言变化）。</summary>

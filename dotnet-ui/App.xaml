@@ -362,6 +362,19 @@
                                                 ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
                                                 ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
                                                 IsHitTestVisible="False"/>
+                                        <TextBox x:Name="PART_EditableTextBox"
+                                                 Margin="{TemplateBinding Padding}"
+                                                 HorizontalAlignment="Stretch"
+                                                 VerticalAlignment="Center"
+                                                 Background="Transparent"
+                                                 BorderThickness="0"
+                                                 Padding="0"
+                                                 FontSize="{TemplateBinding FontSize}"
+                                                 Foreground="{TemplateBinding Foreground}"
+                                                 CaretBrush="{TemplateBinding Foreground}"
+                                                 Focusable="True"
+                                                 IsReadOnly="{TemplateBinding IsReadOnly}"
+                                                 Visibility="Collapsed"/>
                                         <Path Grid.Column="1" Data="M0,0 L4,4 L8,0"
                                               Stroke="{DynamicResource TextMuted}" StrokeThickness="1.4"
                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -388,6 +401,10 @@
                                 </Popup>
                             </Grid>
                             <ControlTemplate.Triggers>
+                                <Trigger Property="IsEditable" Value="True">
+                                    <Setter TargetName="ContentSite" Property="Visibility" Value="Collapsed"/>
+                                    <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                                </Trigger>
                                 <Trigger Property="IsMouseOver" Value="True">
                                     <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
                                 </Trigger>
@@ -396,6 +413,60 @@
                                 </Trigger>
                                 <Trigger Property="IsEnabled" Value="False">
                                     <Setter TargetName="Bd" Property="Opacity" Value="0.6"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
+            <!-- 注入开关卡片按钮：圆角矩形卡片，左侧内嵌方框（选中填充对勾），右侧文字。
+                 未选中：灰边深底；选中：蓝色边框高亮 + 浅蓝底。用于 CPIW / CPAUW 互斥的两个并排开关。 -->
+            <Style x:Key="InjectionToggle" TargetType="ToggleButton">
+                <Setter Property="Height" Value="52"/>
+                <Setter Property="Margin" Value="0,0,12,0"/>
+                <Setter Property="Padding" Value="16,0"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimary}"/>
+                <Setter Property="HorizontalContentAlignment" Value="Left"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="Bd" Background="{DynamicResource SurfaceAlt}"
+                                    BorderBrush="{DynamicResource BorderInput}" BorderThickness="1.5"
+                                    CornerRadius="8" Padding="{TemplateBinding Padding}">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <!-- 左侧方框：选中时蓝底白勾，未选时空心 -->
+                                    <Border x:Name="Box" Grid.Column="0" Width="20" Height="20" CornerRadius="4"
+                                            Background="Transparent"
+                                            BorderBrush="{DynamicResource BorderStrong}" BorderThickness="1.5"
+                                            VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock x:Name="Glyph" Text="" FontSize="13" FontWeight="Bold"
+                                                   Foreground="{DynamicResource OnAccent}"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <ContentPresenter Grid.Column="1" Margin="12,0,0,0"
+                                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                      TextBlock.FontSize="14" TextBlock.FontWeight="SemiBold"/>
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                    <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoft}"/>
+                                    <Setter TargetName="Box" Property="Background" Value="{DynamicResource Accent}"/>
+                                    <Setter TargetName="Box" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                    <Setter TargetName="Glyph" Property="Text" Value="✓"/>
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource BorderStrong}"/>
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.5"/>
                                 </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>

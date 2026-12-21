@@ -149,6 +149,28 @@ namespace PathwinderMgt.Services
             foreach (var r in cfg.GlobalRules.Concat(cfg.Programs.SelectMany(p => p.OverrideRules)))
                 r.FilePatterns ??= new List<string>();
 
+            // CPIW 强注入：旧配置缺该字段时补默认排除项。默认关闭由属性初始化器保证。
+            // 迁移：旧默认 "--type=" 过宽，会连带放行 AdobeCollabSync 的 --type=collab-renderer，
+            // 导致 LocalLow\Adobe\Acrobat 同步缓存写穿；自动收窄为 --type=compute-only-renderer。
+            foreach (var p in cfg.Programs)
+            {
+                var excludes = IniWriter.NormalizeCpiwExcludeSubstrings(p.CpiwExcludeSubstrings);
+                if (excludes.Count == 0)
+                    excludes.Add("--type=compute-only-renderer");
+                for (int i = 0; i < excludes.Count; i++)
+                    if (string.Equals(excludes[i], "--type=", StringComparison.OrdinalIgnoreCase))
+                        excludes[i] = "--type=compute-only-renderer";
+                // 生成器与 UI 共用同一份清洗规则：旧配置中的换行/控制字符不能写回 ini。
+                p.CpiwExcludeSubstrings = IniWriter.NormalizeCpiwExcludeSubstrings(excludes);
+                var cauExcludes = IniWriter.NormalizeCpiwExcludeSubstrings(p.CauExcludeSubstrings);
+                if (cauExcludes.Count == 0)
+                    cauExcludes.Add("--type=compute-only-renderer");
+                for (int i = 0; i < cauExcludes.Count; i++)
+                    if (string.Equals(cauExcludes[i], "--type=", StringComparison.OrdinalIgnoreCase))
+                        cauExcludes[i] = "--type=compute-only-renderer";
+                p.CauExcludeSubstrings = IniWriter.NormalizeCpiwExcludeSubstrings(cauExcludes);
+            }
+
             // 同一目标（同 ID）被重复添加时只保留最早的一条：多条记录共用同一个工作区，
             // 后添加的那条会用它的默认规则覆盖先前的 Pathwinder.ini（表现为“添加的路径没进 ini”）。
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -621,7 +643,9 @@ namespace PathwinderMgt.Services
                 pending.Add(file);
             }
 
-            IniWriter.Write(Path.Combine(dir, "Pathwinder.ini"), effectiveRules, p.RedirectMode, p.VirtualDevice, p.HookshotLogEnabled);
+            IniWriter.Write(Path.Combine(dir, "Pathwinder.ini"), effectiveRules, p.RedirectMode, p.VirtualDevice,
+                p.HookshotLogEnabled, p.CpiwInjectionEnabled, p.CpiwExcludeSubstrings,
+                p.CauInjectionEnabled, p.CauExcludeSubstrings);
             WriteHookshotIni(dir, p.HookshotLogEnabled);
             LastPendingCount = pending.Count;
             return pending;
@@ -812,6 +836,76 @@ namespace PathwinderMgt.Services
             {
                 updated = logLevelLine.Replace(content, "").TrimStart('\r', '\n');
             }
+            if (!string.Equals(updated, content, StringComparison.Ordinal))
+                File.WriteAllText(pathwinderIni, updated);
+        }
+
+        /// <summary>仅更新工作区 CPIW 强注入配置（详情页开关立即生效，不重建工作区）。
+        /// 就地替换/移除 [ChildProcessInjection] 节，保留其余内容不变。</summary>
+        public static void SetCpiwInjection(ProgramEntry p)
+        {
+            string pathwinderIni = Path.Combine(AppPaths.WorkDir(p.Id), "Pathwinder.ini");
+            if (!File.Exists(pathwinderIni)) return; // 未添加指令，Prepare 时按开关写入
+            string content = File.ReadAllText(pathwinderIni);
+
+            var sectionRegex = new System.Text.RegularExpressions.Regex(
+                @"(?ms)^[ \t]*\[ChildProcessInjection\][ \t]*\r?\n.*?(?=^\[|\z)");
+
+            string newSection = "";
+            if (p.CpiwInjectionEnabled)
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine("[ChildProcessInjection]");
+                sb.AppendLine("Enabled = true");
+                if (p.CpiwExcludeSubstrings != null)
+                {
+                    foreach (var ex in IniWriter.NormalizeCpiwExcludeSubstrings(p.CpiwExcludeSubstrings))
+                        sb.AppendLine($"ExcludeSubstring = {ex}");
+                }
+                sb.AppendLine();
+                newSection = sb.ToString();
+            }
+
+            string updated = sectionRegex.IsMatch(content)
+                ? sectionRegex.Replace(content, newSection, 1)
+                : content.TrimEnd('\r', '\n') + "\r\n\r\n" + newSection;
+
+            if (!string.Equals(updated, content, StringComparison.Ordinal))
+                File.WriteAllText(pathwinderIni, updated);
+        }
+
+        // Independent non-CPIW CreateProcessAsUserW injection switch: update the workspace INI in
+        // place so the change takes effect at the next launch of this program (same as CPIW switch).
+        public static void SetCauInjection(ProgramEntry p)
+        {
+            string pathwinderIni = Path.Combine(AppPaths.WorkDir(p.Id), "Pathwinder.ini");
+            if (!File.Exists(pathwinderIni)) return;
+            string content = File.ReadAllText(pathwinderIni);
+
+            var sectionRegex = new System.Text.RegularExpressions.Regex(
+                @"(?ms)^[ \t]*\[CreateProcessAsUserInjection\][ \t]*\r?\n.*?(?=^\[|\z)");
+
+            if (!p.CauInjectionEnabled && !sectionRegex.IsMatch(content)) return;
+
+            string newSection = "";
+            if (p.CauInjectionEnabled)
+            {
+                var sb = new System.Text.StringBuilder();
+                sb.AppendLine("[CreateProcessAsUserInjection]");
+                sb.AppendLine("Enabled = true");
+                if (p.CauExcludeSubstrings != null)
+                {
+                    foreach (var ex in IniWriter.NormalizeCpiwExcludeSubstrings(p.CauExcludeSubstrings))
+                        sb.AppendLine($"ExcludeSubstring = {ex}");
+                }
+                sb.AppendLine();
+                newSection = sb.ToString();
+            }
+
+            string updated = sectionRegex.IsMatch(content)
+                ? sectionRegex.Replace(content, newSection, 1)
+                : content.TrimEnd('\r', '\n') + "\r\n\r\n" + newSection;
+
             if (!string.Equals(updated, content, StringComparison.Ordinal))
                 File.WriteAllText(pathwinderIni, updated);
         }
@@ -1142,6 +1236,10 @@ namespace PathwinderMgt.Services
                 OriginalWorkingDir = src.OriginalWorkingDir,
                 Architecture = src.Architecture,
                 HookshotLogEnabled = src.HookshotLogEnabled,
+                CpiwInjectionEnabled = src.CpiwInjectionEnabled,
+                CpiwExcludeSubstrings = new List<string>(src.CpiwExcludeSubstrings ?? new List<string> { "--type=compute-only-renderer" }),
+                CauInjectionEnabled = src.CauInjectionEnabled,
+                CauExcludeSubstrings = new List<string>(src.CauExcludeSubstrings ?? new List<string> { "--type=compute-only-renderer" }),
                 RedirectMode = src.RedirectMode,
                 Excluded = src.Excluded,
                 IsCopy = true, // 拷贝记录：删除时不恢复快捷方式，直接删除落点文件
@@ -1480,11 +1578,31 @@ namespace PathwinderMgt.Services
         public void ChangeArchitecture(ProgramEntry p, string architecture)
         {
             if (p.Architecture == architecture) return;
+            string previousArchitecture = p.Architecture;
             p.Architecture = architecture;
             Log.Info($"位数手动切换为 {architecture}：{p.DisplayName}");
-            if (File.Exists(p.OriginalShortcut) &&
-                ShortcutManager.IsManaged(p.OriginalShortcut, AppPaths.RuntimeRoot, out _))
-                ApplyInstruction(p, allowEmptyRules: true);
+            bool managed = File.Exists(p.OriginalShortcut) &&
+                ShortcutManager.IsManaged(p.OriginalShortcut, AppPaths.RuntimeRoot, out _);
+            try
+            {
+                if (managed) ApplyInstruction(p, allowEmptyRules: true);
+                ConfigManager.Save(_cfg);
+            }
+            catch
+            {
+                // 失败时不能只回滚磁盘：内存里的位数也被改过，否则下一次保存会把失败的切换固化。
+                p.Architecture = previousArchitecture;
+                try
+                {
+                    if (managed) ApplyInstruction(p, allowEmptyRules: true);
+                    ConfigManager.Save(_cfg);
+                }
+                catch (Exception rollbackError)
+                {
+                    Log.Warn($"位数切换回滚失败：{p.DisplayName}：{rollbackError.Message}");
+                }
+                throw;
+            }
         }
 
         /// <summary>通过快捷方式启动程序（受管时等价于 Hookshot 启动，未受管时启动原程序）。</summary>

@@ -756,14 +756,48 @@ namespace PathwinderMgt.Services
 
     public static class IniWriter
     {
+        public const int MaxCpiwExcludeSubstringLength = 256;
+
+        /// <summary>校验一条 CPIW 子进程命令行排除子串。换行/控制字符会破坏 ini 的行结构，必须拒绝。</summary>
+        public static bool TryNormalizeCpiwExcludeSubstring(string value, out string normalized)
+        {
+            normalized = null;
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string candidate = value.Trim();
+            if (candidate.Length > MaxCpiwExcludeSubstringLength) return false;
+            foreach (char c in candidate)
+                if (char.IsControl(c)) return false;
+            normalized = candidate;
+            return true;
+        }
+
+        /// <summary>过滤无效值、去首尾空白并按大小写不敏感去重，供生成器与配置迁移共用。</summary>
+        public static List<string> NormalizeCpiwExcludeSubstrings(IEnumerable<string> values)
+        {
+            var result = new List<string>();
+            if (values == null) return result;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in values)
+            {
+                if (!TryNormalizeCpiwExcludeSubstring(raw, out string value)) continue;
+                if (seen.Add(value)) result.Add(value);
+            }
+            return result;
+        }
+
         /// <param name="redirectMode">程序级重定向模式（ProgramEntry.RedirectMode*），规则未设独立模式时使用；Simple 省略该行（内核缺省即 Simple）。</param>
         /// <param name="virtualDevice">虚拟设备指纹配置；非 null 且 Enabled=true 时在 ini 中追加 [VirtualDevice] 节。</param>
+        /// <param name="cpiwEnabled">是否启用 CPIW 强注入钩子；true 时在 ini 中追加 [ChildProcessInjection] 节。</param>
+        /// <param name="cpiwExcludes">CPIW 子进程命令行排除子串；逐条写成 ExcludeSubstring 行。</param>
         public static void Write(string iniPath, List<Rule> rules, string redirectMode,
-            VirtualDeviceSettings virtualDevice = null, bool diagnosticLogEnabled = false)
+            VirtualDeviceSettings virtualDevice = null, bool diagnosticLogEnabled = false,
+            bool cpiwEnabled = false, List<string> cpiwExcludes = null,
+            bool cauEnabled = false, List<string> cauExcludes = null)
         {
             try
             {
-                File.WriteAllText(iniPath, Build(rules, redirectMode, virtualDevice, diagnosticLogEnabled));
+                File.WriteAllText(iniPath, Build(rules, redirectMode, virtualDevice, diagnosticLogEnabled,
+                    cpiwEnabled, cpiwExcludes, cauEnabled, cauExcludes));
             }
             catch (Exception ex)
             {
@@ -774,7 +808,9 @@ namespace PathwinderMgt.Services
 
         /// <summary>生成 ini 文本（写入与实际内容比对/诊断共用同一份生成逻辑）。</summary>
         public static string Build(List<Rule> rules, string redirectMode,
-            VirtualDeviceSettings virtualDevice = null, bool diagnosticLogEnabled = false)
+            VirtualDeviceSettings virtualDevice = null, bool diagnosticLogEnabled = false,
+            bool cpiwEnabled = false, List<string> cpiwExcludes = null,
+            bool cauEnabled = false, List<string> cauExcludes = null)
         {
             var sb = new StringBuilder();
             if (diagnosticLogEnabled)
@@ -786,6 +822,8 @@ namespace PathwinderMgt.Services
             {
                 foreach (var r in rules)
                 {
+                    // 停用的规则只保留在列表中，不写入 ini，因此对该程序不生效
+                    if (!r.Enabled) continue;
                     sb.AppendLine($"[FilesystemRule:{Sanitize(r.Name)}]");
                     sb.AppendLine($"OriginDirectory = {r.OriginDirectory.Trim()}");
                     // 排除规则：只写源目录与 Exclude = true，不写目标/模式/通配（表示该目录直通、不重定向）
@@ -833,6 +871,34 @@ namespace PathwinderMgt.Services
                 sb.AppendLine();
             }
 
+            // CPIW 强注入钩子配置：仅启用时写出。启用时始终写 Enabled = true，
+            // 并把每条排除子串写成一行 ExcludeSubstring（内核按大小写无关子串匹配）。
+            if (cpiwEnabled)
+            {
+                sb.AppendLine("[ChildProcessInjection]");
+                sb.AppendLine("Enabled = true");
+                if (cpiwExcludes != null)
+                {
+                    foreach (var ex in NormalizeCpiwExcludeSubstrings(cpiwExcludes))
+                        sb.AppendLine($"ExcludeSubstring = {ex}");
+                }
+                sb.AppendLine();
+            }
+
+            // Independent non-CPIW CreateProcessAsUserW injection hook. Only written when its own
+            // switch is enabled; it never affects the ChildProcessInjection section above.
+            if (cauEnabled)
+            {
+                sb.AppendLine("[CreateProcessAsUserInjection]");
+                sb.AppendLine("Enabled = true");
+                if (cauExcludes != null)
+                {
+                    foreach (var ex in NormalizeCpiwExcludeSubstrings(cauExcludes))
+                        sb.AppendLine($"ExcludeSubstring = {ex}");
+                }
+                sb.AppendLine();
+            }
+
             return sb.ToString();
         }
 
@@ -859,13 +925,64 @@ namespace PathwinderMgt.Services
         public long Size { get; init; }
     }
 
+    /// <summary>
+    /// 简易 SemVer 版本号：Major.Minor.Patch[-PreRelease]。
+    /// 比较规则遵循 SemVer 2.0：数字段相同的情况下，无后缀（正式版）> 有后缀（预发布），
+    /// 都有后缀时按字典序比较（alpha &lt; beta &lt; rc）。这样测试版能正确识别同数字段的正式版为「更新」。
+    /// </summary>
+    public sealed class SemVer : IComparable<SemVer>
+    {
+        public int Major { get; }
+        public int Minor { get; }
+        public int Patch { get; }
+        /// <summary>预发布后缀（如 "beta" / "rc"）；正式版为 null。</summary>
+        public string PreRelease { get; }
+
+        public SemVer(int major, int minor, int patch, string preRelease = null)
+        {
+            Major = major; Minor = minor; Patch = patch; PreRelease = preRelease;
+        }
+
+        public bool IsStable => string.IsNullOrEmpty(PreRelease);
+
+        public int CompareTo(SemVer other)
+        {
+            if (other == null) return 1;
+            int c = Major.CompareTo(other.Major); if (c != 0) return c;
+            c = Minor.CompareTo(other.Minor); if (c != 0) return c;
+            c = Patch.CompareTo(other.Patch); if (c != 0) return c;
+
+            // 数字段相同：正式版（无后缀）> 预发布（有后缀）
+            if (IsStable && !other.IsStable) return 1;
+            if (!IsStable && other.IsStable) return -1;
+            // 都无后缀：相等
+            if (IsStable && other.IsStable) return 0;
+            // 都有后缀：字典序比较
+            return string.CompareOrdinal(PreRelease ?? "", other.PreRelease ?? "");
+        }
+
+        public override string ToString()
+        {
+            return IsStable ? $"{Major}.{Minor}.{Patch}" : $"{Major}.{Minor}.{Patch}-{PreRelease}";
+        }
+
+        public static bool operator >(SemVer a, SemVer b) =>
+            (a ?? new SemVer(0, 0, 0)).CompareTo(b) > 0;
+        public static bool operator <(SemVer a, SemVer b) =>
+            (a ?? new SemVer(0, 0, 0)).CompareTo(b) < 0;
+        public static bool operator >=(SemVer a, SemVer b) =>
+            (a ?? new SemVer(0, 0, 0)).CompareTo(b) >= 0;
+        public static bool operator <=(SemVer a, SemVer b) =>
+            (a ?? new SemVer(0, 0, 0)).CompareTo(b) <= 0;
+    }
+
     /// <summary>GitHub 最新 Release 信息；Version 为 null 表示 tag 无法解析成版本号。</summary>
     public sealed class UpdateInfo
     {
         public string Tag { get; init; }
         public string Notes { get; init; }
         public string PageUrl { get; init; }
-        public Version Version { get; init; }
+        public SemVer Version { get; init; }
 
         /// <summary>安装包资产（PathwinderManager_*.exe）；该 Release 没有安装包时为 null。</summary>
         public UpdateAsset Installer { get; init; }
@@ -881,13 +998,43 @@ namespace PathwinderMgt.Services
         private const string ReleasesApiUrl = "https://api.github.com/repos/Hexiaowen61/PathwinderMgt/releases/latest";
         private const string ReleasesLatestUrl = "https://github.com/Hexiaowen61/PathwinderMgt/releases/latest";
 
-        /// <summary>当前运行的管理器版本（忽略第四段修订号，与 Release tag 口径一致）。</summary>
-        public static Version CurrentVersion { get; } = GetCurrentVersion();
+        /// <summary>当前运行的管理器版本（SemVer），从 csproj 的 &lt;Version&gt; 读取名义版本号。</summary>
+        public static SemVer CurrentVersion { get; } = GetCurrentVersion();
 
-        private static Version GetCurrentVersion()
+        private static SemVer GetCurrentVersion()
         {
-            var v = Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0, 0);
-            return new Version(v.Major, v.Minor, Math.Max(v.Build, 0));
+            // 直接读 csproj 的 <Version> 字段，因为程序集名 Version 在 -beta 后缀下会被 CLR 强制剥离。
+            // csproj 与本程序集同目录，使用 AppContext.BaseDirectory 兜底。
+            try
+            {
+                string asmPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                string dir = string.IsNullOrEmpty(asmPath)
+                    ? AppContext.BaseDirectory
+                    : System.IO.Path.GetDirectoryName(asmPath);
+                // publish 输出目录下没有 csproj；改用嵌入资源或 csproj 同目录的方案行不通时，退回到
+                // 编译期写死的常量（与 csproj <Version> 同步维护）。
+                string tag = TryReadCsprojVersion(dir) ?? "1.0.9-beta";
+                return ParseVersion(tag) ?? new SemVer(1, 0, 9, "beta");
+            }
+            catch
+            {
+                return new SemVer(1, 0, 9, "beta");
+            }
+        }
+
+        private static string TryReadCsprojVersion(string searchDir)
+        {
+            // publish 输出目录里没有 csproj；调用方仅在 dev 环境下能读到。
+            // 真正生效的 fallback 是上面的常量 "1.0.9-beta"，与 csproj 手动同步。
+            try
+            {
+                string csproj = System.IO.Path.Combine(searchDir, "PathwinderMgt.csproj");
+                if (!System.IO.File.Exists(csproj)) return null;
+                var text = System.IO.File.ReadAllText(csproj);
+                var m = System.Text.RegularExpressions.Regex.Match(text, @"<Version>([^<]+)</Version>");
+                return m.Success ? m.Groups[1].Value.Trim() : null;
+            }
+            catch { return null; }
         }
 
         /// <summary>
@@ -949,16 +1096,19 @@ namespace PathwinderMgt.Services
             return null;
         }
 
-        /// <summary>把 "v1.0.3" 之类的 Release tag 解析成 Version；无法解析时返回 null。</summary>
-        public static Version ParseVersion(string tag)
+        /// <summary>把 "v1.2.1" / "v1.2.1-beta" / "1.2.1-rc.1" 之类的 Release tag 解析成 SemVer；无法解析时返回 null。
+        /// 数字段后面连字符之后的部分为预发布后缀（去掉前导 "v" / 空格 / 第四个数字段及以后）。</summary>
+        public static SemVer ParseVersion(string tag)
         {
             if (string.IsNullOrWhiteSpace(tag)) return null;
-            var m = Regex.Match(tag, @"(\d+)\s*\.\s*(\d+)(?:\s*\.\s*(\d+))?");
+            var m = System.Text.RegularExpressions.Regex.Match(
+                tag, @"^v?\s*(\d+)\s*\.\s*(\d+)(?:\s*\.\s*(\d+))?(?:\s*-\s*([0-9A-Za-z\.\-]+))?");
             if (!m.Success) return null;
             int major = int.Parse(m.Groups[1].Value);
             int minor = int.Parse(m.Groups[2].Value);
-            int build = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
-            return new Version(major, minor, build);
+            int patch = m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0;
+            string pre = m.Groups[4].Success ? m.Groups[4].Value.Trim() : null;
+            return new SemVer(major, minor, patch, pre);
         }
 
         /// <summary>

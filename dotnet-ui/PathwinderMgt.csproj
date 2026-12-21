@@ -8,8 +8,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>PathwinderManager</AssemblyName>
     <RootNamespace>PathwinderMgt</RootNamespace>
-    <!-- 程序集版本（关于窗口显示）：与 Inno Setup.iss 的 AppVersion 保持一致 -->
-    <Version>1.0.8</Version>
+    <!-- 程序集版本（关于窗口显示）：与 Inno Setup.iss 的 AppVersion 保持一致。
+         SemVer 后缀 -beta 表示预发布：同一数字段下 -beta < 无后缀（正式版），
+         这样测试版用户在 GitHub 上游发布 v1.0.9 正式版时能正确收到更新通知。 -->
+    <Version>1.0.9-beta</Version>
+    <!-- 程序集文件版本（Windows 文件属性页 / 卸载入口用）：仅数字段，不能带 SemVer 后缀 -->
+    <FileVersion>1.0.9.0</FileVersion>
     <!-- exe 文件图标（资源管理器/任务栏/安装包卸载入口显示的就是它） -->
     <ApplicationIcon>app.ico</ApplicationIcon>
     <!-- 瘦身：框架本地化资源只保留中文，避免发布时带出 13 个卫星语言目录（约 15.6 MB）；

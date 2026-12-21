@@ -447,7 +447,7 @@ namespace PathwinderMgt.Views
                 string iniPath = Path.Combine(dir, "Pathwinder.ini");
                 if (!File.Exists(iniPath) || new FileInfo(iniPath).Length == 0)
                     reasons.Add(Loc.T("L_Status_ReasonIniMissing"));
-                else if (!SameIniText(File.ReadAllText(iniPath), IniWriter.Build(p.OverrideRules, p.RedirectMode, p.VirtualDevice, p.HookshotLogEnabled)))
+                else if (!SameIniText(File.ReadAllText(iniPath), IniWriter.Build(p.OverrideRules, p.RedirectMode, p.VirtualDevice, p.HookshotLogEnabled, p.CpiwInjectionEnabled, p.CpiwExcludeSubstrings, p.CauInjectionEnabled, p.CauExcludeSubstrings)))
                     reasons.Add(Loc.T("L_Status_ReasonIniStale"));
 
                 string hookPath = Path.Combine(dir, "Hookshot.ini");

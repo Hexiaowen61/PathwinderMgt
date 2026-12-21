@@ -15,6 +15,7 @@ namespace PathwinderMgt.Views
     {
         public Rule Source { get; }
         public string Name => Source.BuiltIn ? Source.Name + Loc.T("L_Rules_BuiltInSuffix") : Source.Name;
+        public bool Enabled => Source.Enabled;
         public string OriginDirectory => Source.OriginDirectory;
 
         /// <summary>排除规则没有目标路径，列表里显示「（不重定向）」。</summary>
@@ -141,6 +142,7 @@ namespace PathwinderMgt.Views
             _current = vm;
             TxtName.Text = vm.Source.Name;
             TxtOrigin.Text = vm.Source.OriginDirectory;
+            ChkRuleEnabled.IsChecked = vm.Source.Enabled;
             ChkExclude.IsChecked = vm.Source.Exclude;
             TxtTarget.Text = SplitTarget(vm.Source.TargetDirectory);
             ApplyExcludeState();
@@ -227,6 +229,16 @@ namespace PathwinderMgt.Views
             ApplyExcludeState();
             if (_loadingEdit) return;
             ApplyAutoFillFromOrigin(); // 取消勾选时按规则名补回目标路径
+            ValidateEdit();
+        }
+
+        /// <summary>
+        /// 启用/停用切换本身不改变编辑字段；是否真正生效由「保存」写入 Rule.Enabled 决定。
+        /// 这里只重新校验一次，确保按钮状态与当前勾选一致。
+        /// </summary>
+        private void ChkRuleEnabled_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_loadingEdit) return;
             ValidateEdit();
         }
 
@@ -524,7 +536,29 @@ namespace PathwinderMgt.Views
             ValidateEdit();
             if (!isDraft) RaiseChanged();
             RuleDeleted?.Invoke(removed);
+            ShowRuleActionFeedback(Loc.T("L_Rules_DeletedFeedback"));
             return removed;
+        }
+
+        private System.Windows.Threading.DispatcherTimer _ruleFeedbackTimer;
+
+        /// <summary>在保存按钮左侧短暂显示操作反馈（已删除规则 / 已保存），2 秒后淡出。</summary>
+        private void ShowRuleActionFeedback(string text)
+        {
+            TxtRuleActionFeedback.Text = text;
+            TxtRuleActionFeedback.Visibility = Visibility.Visible;
+            TxtRuleActionFeedback.BeginAnimation(UIElement.OpacityProperty, null);
+            TxtRuleActionFeedback.Opacity = 1;
+            _ruleFeedbackTimer?.Stop();
+            _ruleFeedbackTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+            _ruleFeedbackTimer.Tick += (_, _) =>
+            {
+                _ruleFeedbackTimer.Stop();
+                var fade = new System.Windows.Media.Animation.DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(200));
+                fade.Completed += (_, _) => TxtRuleActionFeedback.Visibility = Visibility.Collapsed;
+                TxtRuleActionFeedback.BeginAnimation(UIElement.OpacityProperty, fade);
+            };
+            _ruleFeedbackTimer.Start();
         }
 
         /// <summary>撤销删除：把规则按原位置放回并重新落盘/同步 ini（走 Changed）。</summary>
@@ -568,7 +602,8 @@ namespace PathwinderMgt.Views
                 // 文件通配已从界面移除；已有配置中的 FilePatterns 原样保留
                 FilePatterns = isNew ? new List<string>() : _current.Source.FilePatterns ?? new List<string>(),
                 BuiltIn = !isNew && _current.Source.BuiltIn,
-                Exclude = exclude
+                Exclude = exclude,
+                Enabled = ChkRuleEnabled.IsChecked != false
             };
 
             // 即时校验已把「保存」置灰，这里再兜底一次（防止键盘触发等旁路）
@@ -626,6 +661,7 @@ namespace PathwinderMgt.Views
                 _current.Source.OriginDirectory = draft.OriginDirectory;
                 _current.Source.TargetDirectory = draft.TargetDirectory;
                 _current.Source.Exclude = draft.Exclude;
+                _current.Source.Enabled = draft.Enabled;
                 // 自定义状态下保存规则级独立模式；非自定义保持 null（跟随程序级）；排除规则不写模式
                 if (exclude) _current.Source.RedirectMode = null;
                 else if (_customEnabled)
@@ -645,6 +681,7 @@ namespace PathwinderMgt.Views
             RefreshRulesColumns();
             ValidateEdit();
             RaiseChanged();
+            if (err == null) ShowRuleActionFeedback(Loc.T("L_Rules_SavedFeedback"));
         }
 
         /// <summary>

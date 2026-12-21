@@ -1,5 +1,22 @@
 # Pathwinder 管理器 更新记录
 
+## v1.0.9-beta (2026-12-21)
+
+### 管理器
+
+- 程序详情页新增「高级」卡片，集中放置虚拟设备与子进程注入相关配置
+- CPIW / CAW 排除子串改为预设下拉框（compute-only-renderer / renderer / gpu-process / utility），
+  选中即生效
+- 规则「删除选中」「保存」操作后即时显示成功反馈
+- 「数据占用」刷新按钮旋转动画，统计期间不可重复点击
+- 版本号采用 SemVer：测试版用户可正常收到同数字段正式版的更新通知
+- 关于窗口显示「x.x.x 测试版」标识
+
+### 内核
+
+- CPIW（CreateProcessInternalW）与 CAW（CreateProcessAsUserW）两套子进程注入钩子
+  按程序独立开关，各自携带独立的排除子串配置
+
 ## v1.0.8 (2026-11-28)
 
 ### 内核

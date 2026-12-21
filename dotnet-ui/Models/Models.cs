@@ -33,6 +33,12 @@ namespace PathwinderMgt.Models
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Exclude { get; set; }
 
+        /// <summary>
+        /// 规则是否启用。停用的规则仍保留在列表中（方便随时重新启用），但写 ini 时会被跳过，
+        /// 因此对该程序不生效。默认 true；旧配置缺少该字段时反序列化为 true，保持原有行为。
+        /// </summary>
+        public bool Enabled { get; set; } = true;
+
         public Rule Clone() => new()
         {
             Name = Name,
@@ -41,7 +47,8 @@ namespace PathwinderMgt.Models
             FilePatterns = new List<string>(FilePatterns),
             BuiltIn = BuiltIn,
             RedirectMode = RedirectMode,
-            Exclude = Exclude
+            Exclude = Exclude,
+            Enabled = Enabled
         };
     }
 
@@ -70,6 +77,18 @@ namespace PathwinderMgt.Models
 
         /// <summary>是否同时开启 Hookshot 与 Pathwinder 诊断日志（默认关闭；开启时两者均为 LogLevel=5）。</summary>
         public bool HookshotLogEnabled { get; set; } = false;
+
+        /// <summary>CPIW 强注入钩子：默认关闭。勾选后为该程序安装 CreateProcessInternalW 钩子，
+        /// 对直调 CPIW 启动的子进程强制挂起并注入 Pathwinder（用于堵住 Chromium/CEF 写缓存穿透）。</summary>
+        public bool CpiwInjectionEnabled { get; set; } = false;
+
+        /// <summary>CPIW 强注入的子进程命令行排除子串。命令行包含任一子串的子进程放行、不注入。
+        /// 默认 "--type=compute-only-renderer"：仅放行 Acrobat 中注入即崩溃的 compute-only-renderer；
+        /// 不可用宽泛的 "--type="——它会连带放行 AdobeCollabSync 的 --type=collab-renderer，
+        /// 使 LocalLow\Adobe\Acrobat 同步缓存绕过重定向、直接写穿到真实路径。</summary>
+        public List<string> CpiwExcludeSubstrings { get; set; } = new() { "--type=compute-only-renderer" };
+        public bool CauInjectionEnabled { get; set; } = false;
+        public List<string> CauExcludeSubstrings { get; set; } = new() { "--type=compute-only-renderer" };
 
         /// <summary>标记为"不管理"：主列表仅保留详情入口，全部添加/全部移除/删除全部记录等批量操作自动跳过。</summary>
         public bool Excluded { get; set; } = false;

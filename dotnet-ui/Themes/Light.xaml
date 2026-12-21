@@ -21,6 +21,7 @@
 
     <SolidColorBrush x:Key="Accent" Color="#2563EB"/>
     <SolidColorBrush x:Key="AccentHover" Color="#1D4ED8"/>
+    <SolidColorBrush x:Key="AccentSoft" Color="#EFF4FF"/>
     <SolidColorBrush x:Key="OnAccent" Color="#FFFFFF"/>
 
     <!-- 代码/指令内容块：与页面形成对比的深色块，标签用浅蓝强调，随主题切换 -->

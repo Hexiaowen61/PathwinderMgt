@@ -10,6 +10,7 @@
  **************************************************************************************************/
 
 #include "PathwinderConfigReader.h"
+#include "Globals.h"
 
 #include <string_view>
 
@@ -77,5 +78,148 @@ namespace PathwinderTest
            {L"FilePattern", {L"*.txt", L"*.bin", L"*.log", L"savedata???.sav"}}}}});
 
     TestConfigurationFileRead(configurationData);
+  }
+
+  // Verifies the [ChildProcessInjection] section, including repeated ExcludeSubstring keys and the
+  // default-off behavior when the section is absent.
+  TEST_CASE(ChildProcessInjectionSettings_DefaultDisabled)
+  {
+    Globals::ChildProcessInjectionSettings settings;
+    TEST_ASSERT(false == settings.Enabled);
+    TEST_ASSERT(settings.ExcludeSubstrings.empty());
+  }
+
+  TEST_CASE(ChildProcessInjectionSettings_LoadedSection)
+  {
+    const ConfigurationData configurationData(
+        {{L"ChildProcessInjection",
+          {{L"Enabled", true},
+           {L"ExcludeSubstring", {L"--type=compute-only-renderer", L"SkipMe"}}}}});
+
+    Infra::TemporaryString configurationFile =
+        configurationData.ToConfigurationFileString();
+    PathwinderConfigReader reader;
+    const ConfigurationData parsed = reader.ReadInMemoryConfigurationFile(configurationFile);
+    TEST_ASSERT(false == reader.HasErrorMessages());
+
+    Globals::ChildProcessInjectionSettings settings;
+    Globals::ApplyChildProcessInjectionConfiguration(parsed, settings);
+    TEST_ASSERT(true == settings.Enabled);
+    TEST_ASSERT(2 == settings.ExcludeSubstrings.size());
+    TEST_ASSERT(true == settings.IsExcluded(L"AcroCEF.exe --type=compute-only-renderer"));
+    TEST_ASSERT(true == settings.IsExcluded(L"tool.exe --skipme --other"));
+    TEST_ASSERT(false == settings.IsExcluded(L"AdobeCollabSync.exe --type=collab-renderer"));
+  }
+
+  TEST_CASE(ChildProcessInjectionSettings_EmptyExclusionDoesNotMatch)
+  {
+    Globals::ChildProcessInjectionSettings settings;
+    settings.Enabled = true;
+    settings.ExcludeSubstrings = {L"", L"--type=renderer"};
+
+    TEST_ASSERT(false == settings.IsExcluded(L"any command line"));
+    TEST_ASSERT(true == settings.IsExcluded(L"child --TYPE=renderer --x"));
+    TEST_ASSERT(false == settings.IsExcluded(L""));
+    TEST_ASSERT(false == settings.IsExcluded(L"short"));
+  }
+
+  TEST_CASE(ChildProcessInjectionSettings_ConfigurationRoundTrip)
+  {
+    const ConfigurationData expectedConfigurationData(
+        {{L"ChildProcessInjection",
+          {{L"Enabled", true},
+           {L"ExcludeSubstring",
+            {L"--type=compute-only-renderer", L"--custom-skip-token"}}}}});
+
+    Infra::TemporaryString configurationFile =
+        expectedConfigurationData.ToConfigurationFileString();
+    PathwinderConfigReader reader;
+    const ConfigurationData actualConfigurationData =
+        reader.ReadInMemoryConfigurationFile(configurationFile);
+
+    TEST_ASSERT(false == reader.HasErrorMessages());
+    TEST_ASSERT(actualConfigurationData == expectedConfigurationData);
+
+    Globals::ChildProcessInjectionSettings settings;
+    Globals::ApplyChildProcessInjectionConfiguration(actualConfigurationData, settings);
+
+    TEST_ASSERT(true == settings.Enabled);
+    TEST_ASSERT(2 == settings.ExcludeSubstrings.size());
+    TEST_ASSERT(true == settings.IsExcluded(
+                           L"\"C:\\Program Files\\Adobe\\Acrobat.exe\" "
+                           L"--type=compute-only-renderer --ipc-rdr-channel=1"));
+    TEST_ASSERT(true == settings.IsExcluded(L"tool.exe --CUSTOM-SKIP-TOKEN=x"));
+    TEST_ASSERT(false == settings.IsExcluded(
+                           L"AdobeCollabSync.exe -c --type=collab-renderer --proc=1"));
+    TEST_ASSERT(false == settings.IsExcluded(L"AcroCEF.exe --locale=zh-CN"));
+  }
+
+  TEST_CASE(ChildProcessInjectionSettings_AbsentSectionDisablesHook)
+  {
+    Globals::ChildProcessInjectionSettings settings;
+    settings.Enabled = true;
+    settings.ExcludeSubstrings = {L"stale-exclusion"};
+
+    const ConfigurationData configurationData(
+        {{L"", {{L"LogLevel", 3}}}});
+    Globals::ApplyChildProcessInjectionConfiguration(configurationData, settings);
+
+    TEST_ASSERT(false == settings.Enabled);
+    TEST_ASSERT(settings.ExcludeSubstrings.empty());
+    TEST_ASSERT(false == settings.IsExcluded(L"Acrobat.exe --type=compute-only-renderer"));
+  }
+
+  // The CreateProcessAsUserW hook is an independent opt-in mechanism. Its section must parse even
+  // when the old ChildProcessInjection section is absent, and applying it must not depend on CPIW.
+  TEST_CASE(CreateProcessAsUserInjectionSettings_DefaultDisabled)
+  {
+    Globals::ChildProcessInjectionSettings settings;
+    TEST_ASSERT(false == settings.Enabled);
+    TEST_ASSERT(settings.ExcludeSubstrings.empty());
+    TEST_ASSERT(false == settings.IsExcluded(L"AdobeCollabSync.exe --type=collab-renderer"));
+  }
+
+  TEST_CASE(CreateProcessAsUserInjectionSettings_ConfigurationRoundTrip)
+  {
+    const ConfigurationData expectedConfigurationData(
+        {{L"CreateProcessAsUserInjection",
+          {{L"Enabled", true},
+           {L"ExcludeSubstring",
+            {L"--type=compute-only-renderer", L"--custom-skip-token"}}}}});
+
+    Infra::TemporaryString configurationFile =
+        expectedConfigurationData.ToConfigurationFileString();
+    PathwinderConfigReader reader;
+    const ConfigurationData actualConfigurationData =
+        reader.ReadInMemoryConfigurationFile(configurationFile);
+
+    TEST_ASSERT(false == reader.HasErrorMessages());
+    TEST_ASSERT(actualConfigurationData == expectedConfigurationData);
+
+    Globals::ChildProcessInjectionSettings settings;
+    Globals::ApplyCreateProcessAsUserInjectionConfiguration(actualConfigurationData, settings);
+
+    TEST_ASSERT(true == settings.Enabled);
+    TEST_ASSERT(2 == settings.ExcludeSubstrings.size());
+    TEST_ASSERT(true == settings.IsExcluded(
+                           L"\"C:\\Program Files\\Adobe\\Acrobat.exe\" "
+                           L"--type=compute-only-renderer --ipc-rdr-channel=1"));
+    TEST_ASSERT(true == settings.IsExcluded(L"tool.exe --CUSTOM-SKIP-TOKEN=x"));
+    TEST_ASSERT(false == settings.IsExcluded(
+                           L"AdobeCollabSync.exe -c --type=collab-renderer --proc=1"));
+    TEST_ASSERT(false == settings.IsExcluded(L"AcroCEF.exe --locale=zh-CN"));
+  }
+
+  TEST_CASE(CreateProcessAsUserInjectionSettings_AbsentSectionClearsOldValues)
+  {
+    Globals::ChildProcessInjectionSettings settings;
+    settings.Enabled = true;
+    settings.ExcludeSubstrings = {L"stale-exclusion"};
+
+    const ConfigurationData configurationData({{L"", {{L"LogLevel", 3}}}});
+    Globals::ApplyCreateProcessAsUserInjectionConfiguration(configurationData, settings);
+
+    TEST_ASSERT(false == settings.Enabled);
+    TEST_ASSERT(settings.ExcludeSubstrings.empty());
   }
 } // namespace PathwinderTest

@@ -9,6 +9,8 @@
  *   Entry point when injecting Pathwinder as a hook module.
  **************************************************************************************************/
 
+#include <cwchar>
+
 #include <Hookshot/Hookshot.h>
 #include <Infra/Core/Message.h>
 #include <Infra/Core/ProcessInfo.h>
@@ -90,6 +92,8 @@ namespace Pathwinder
           PROTECTED_HOOK_RECORD(NtClose),
           PROTECTED_HOOK_RECORD(NtCreateFile),
           PROTECTED_HOOK_RECORD(CreateProcessW),
+          PROTECTED_HOOK_RECORD(CreateProcessInternalW),
+          UNPROTECTED_LOADED_HOOK_RECORD(L"advapi32.dll", CreateProcessAsUserW),
           PROTECTED_HOOK_RECORD(NtDeleteFile),
           PROTECTED_HOOK_RECORD(NtOpenFile),
           PROTECTED_HOOK_RECORD(NtQueryDirectoryFile),
@@ -126,6 +130,36 @@ namespace Pathwinder
 
       for (const auto& hookRecord : hookRecords)
       {
+        // The CreateProcessInternalW ("CPIW strong injection") hook is opt-in per program via
+        // the [ChildProcessInjection] ini section. When disabled (the default), skip installing
+        // it entirely so this build behaves exactly like the version before the hook existed.
+        const wchar_t* const functionName = hookRecord.hookProxy.GetFunctionName();
+        if ((nullptr != functionName) &&
+            (0 == std::wcscmp(functionName, L"CreateProcessInternalW")))
+        {
+          const auto* cpiwSettings = Globals::GetChildProcessInjectionSettings();
+          if ((nullptr == cpiwSettings) || (false == cpiwSettings->Enabled))
+          {
+            Infra::Message::OutputFormatted(
+                Infra::Message::ESeverity::Info,
+                L"Skipping CreateProcessInternalW hook: ChildProcessInjection is disabled.");
+            continue;
+          }
+        }
+
+        if ((nullptr != functionName) &&
+            (0 == std::wcscmp(functionName, L"CreateProcessAsUserW")))
+        {
+          const auto* cauSettings = Globals::GetCreateProcessAsUserInjectionSettings();
+          if ((nullptr == cauSettings) || (false == cauSettings->Enabled))
+          {
+            Infra::Message::OutputFormatted(
+                Infra::Message::ESeverity::Info,
+                L"Skipping CreateProcessAsUserW hook: CreateProcessAsUserInjection is disabled.");
+            continue;
+          }
+        }
+
         if (nullptr != hookRecord.protectedHookSetFunc)
         {
           // Hook is protected.
@@ -176,6 +210,12 @@ namespace Pathwinder
 HOOKSHOT_HOOK_MODULE_ENTRY(hookshot)
 {
   Pathwinder::Globals::Initialize();
+
+  // Cache the Hookshot v2 interface before any hook can fire. The CreateProcessInternalW hook
+  // needs IHookshot2::InjectNewSuspendedProcess to inject children created through code paths
+  // (Chromium/CEF sandboxes) that bypass Hookshot's own CreateProcessW/A hooks.
+  Pathwinder::Hooks::InitializeHookshotInterface(hookshot);
+
   Pathwinder::Hooks::SetAllHooksOrDie(hookshot);
   Pathwinder::Hooks::ReinitializeCurrentDirectory();
 }

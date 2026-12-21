@@ -37,8 +37,28 @@ namespace Pathwinder
                   Strings::kStrConfigurationSettingLogLevel,
                   Infra::Configuration::EValueType::Integer),
           }),
-      ConfigurationFileLayoutSection(
-          Strings::kStrConfigurationSectionVirtualDevice,
+ConfigurationFileLayoutSection(
+Strings::kStrConfigurationSectionChildProcessInjection,
+{
+              ConfigurationFileLayoutNameAndValueType(
+                  Strings::kStrConfigurationSettingChildProcessInjectionEnabled,
+                  Infra::Configuration::EValueType::Boolean),
+              ConfigurationFileLayoutNameAndValueType(
+Strings::kStrConfigurationSettingChildProcessInjectionExclude,
+Infra::Configuration::EValueType::StringMultiValue),
+}),
+ConfigurationFileLayoutSection(
+Strings::kStrConfigurationSectionCreateProcessAsUserInjection,
+{
+ConfigurationFileLayoutNameAndValueType(
+Strings::kStrConfigurationSettingChildProcessInjectionEnabled,
+Infra::Configuration::EValueType::Boolean),
+ConfigurationFileLayoutNameAndValueType(
+Strings::kStrConfigurationSettingChildProcessInjectionExclude,
+Infra::Configuration::EValueType::StringMultiValue),
+}),
+ConfigurationFileLayoutSection(
+Strings::kStrConfigurationSectionVirtualDevice,
           {
               ConfigurationFileLayoutNameAndValueType(
                   Strings::kStrConfigurationSettingVirtualDeviceMachineGuid,

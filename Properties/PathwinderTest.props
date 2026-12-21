@@ -2,6 +2,6 @@
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <ProductName>Pathwinder</ProductName>
-    <ThirdPartyDeps>XstdBitSet</ThirdPartyDeps>
+    <ThirdPartyDeps>XstdBitSet,Hookshot</ThirdPartyDeps>
   </PropertyGroup>
 </Project>

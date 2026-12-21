@@ -92,6 +92,13 @@ Exclude = true
 | `master-enhanced` | 在 Pathwinder 内核上修复问题、增加功能（见上文"内核增强"） |
 | `dotnet-ui` | 基于 `master-enhanced` 构建的 UI 项目；发布时会把 `master-enhanced` 的核心产物（Hookshot + Pathwinder 压缩包）打包进 `resources/` 目录随安装包分发 |
 
+## 下载渠道
+
+- **测试包优先从这里取**：蓝奏云 https://hexiaowen.lanzouw.com/b002wcqzrg ，访问密码 `1234`
+- **新包同步发布到该地址**，GitHub Releases 为次要渠道；遇到 GitHub 限流或下载困难时请移步蓝奏云
+- **GitHub Releases**（正式版 + 测试版）：项目仓库的 `releases` 标签
+- 安装包统一命名 `PathwinderManager_x.y.z-beta.exe`（测试版）或 `PathwinderManager_x.y.z.exe`（正式版），自包含 .NET 8，无需另装运行时
+
 ## 使用
 
 - **安装**：运行 `PathwinderManager_*.exe` 安装包（默认目录 `D:\APP\PathwinderManager`，无 D 盘时回退用户程序目录），启动后点「浏览」导入程序，或「全部添加」批量登记。首次启动会检测 Microsoft Visual C++ 2015-2022 运行库（x64 / x86），缺失时给出官方下载入口。

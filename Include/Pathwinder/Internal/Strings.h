@@ -43,6 +43,28 @@ namespace Pathwinder
     /// Configuration file section for virtual device (spoofed fingerprint) settings.
     inline constexpr std::wstring_view kStrConfigurationSectionVirtualDevice = L"VirtualDevice";
 
+    /// Configuration file section controlling the optional CreateProcessInternalW hook ("CPIW
+    /// strong injection"). Absent or disabled by default; when disabled the hook is not installed
+    /// at all so behavior matches the version before the hook was introduced.
+inline constexpr std::wstring_view kStrConfigurationSectionChildProcessInjection =
+L"ChildProcessInjection";
+
+/// Configuration file section controlling the optional CreateProcessAsUserW hook. This is a
+/// separate, independent mechanism from the CreateProcessInternalW hook above: the latter is
+/// not installed while this one is enabled. Absent or disabled by default.
+inline constexpr std::wstring_view kStrConfigurationSectionCreateProcessAsUserInjection =
+L"CreateProcessAsUserInjection";
+
+    /// Boolean setting: whether to install the CreateProcessInternalW hook for this program.
+    inline constexpr std::wstring_view kStrConfigurationSettingChildProcessInjectionEnabled =
+        L"Enabled";
+
+    /// Multi-value setting: child command lines containing any of these substrings are passed
+    /// through untouched (no forced suspend/inject). Used to exclude renderer/gpu/utility
+    /// processes (e.g. "--type=").
+    inline constexpr std::wstring_view kStrConfigurationSettingChildProcessInjectionExclude =
+        L"ExcludeSubstring";
+
     /// Configuration file setting for spoofing the MachineGuid registry value.
     inline constexpr std::wstring_view kStrConfigurationSettingVirtualDeviceMachineGuid =
         L"MachineGuid";
