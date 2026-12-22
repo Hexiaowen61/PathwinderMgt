@@ -1219,6 +1219,9 @@ namespace PathwinderMgt.Services
             int number = NextCopyNumber(baseName);
             string newName = baseName + " " + number;
             string id = ProgramEntry.ComputeId(src.OriginalTarget + "|" + newName);
+            // 拷贝记录的数据根独立为 data\<新 Id>，规则目标据此换根，避免写进源程序的数据目录
+            string srcDataRoot = DataVolume.ProgramDataRoot(src);
+            string newDataRoot = ConfigManager.ProgramDataDir(id);
 
             // 快捷方式落点跟随新显示名，避免拷贝记录与源记录写同一个 .lnk
             string srcDir = Path.GetDirectoryName(src.OriginalShortcut);
@@ -1235,6 +1238,7 @@ namespace PathwinderMgt.Services
                 OriginalArguments = src.OriginalArguments,
                 OriginalWorkingDir = src.OriginalWorkingDir,
                 Architecture = src.Architecture,
+                DataRoot = newDataRoot,
                 HookshotLogEnabled = src.HookshotLogEnabled,
                 CpiwInjectionEnabled = src.CpiwInjectionEnabled,
                 CpiwExcludeSubstrings = new List<string>(src.CpiwExcludeSubstrings ?? new List<string> { "--type=compute-only-renderer" }),
@@ -1243,7 +1247,8 @@ namespace PathwinderMgt.Services
                 RedirectMode = src.RedirectMode,
                 Excluded = src.Excluded,
                 IsCopy = true, // 拷贝记录：删除时不恢复快捷方式，直接删除落点文件
-                OverrideRules = CopyRulesWithNumber(src.OverrideRules, baseName, newName, number)
+                OverrideRules = CopyRulesWithNumber(src.OverrideRules, baseName, newName, number,
+                    srcDataRoot, newDataRoot)
             };
             _cfg.Programs.Add(entry);
             // 为拷贝记录创建落点快捷方式：否则 IsShortcutAvailable=false，主列表误报"文件缺失"且无法添加指令
@@ -1284,8 +1289,10 @@ namespace PathwinderMgt.Services
             }
         }
 
-        /// <summary>深拷贝规则集：目标路径整段替换基础名为新显示名；不含基础名时末尾追加编号（拷贝功能文档 4.1），并预创建目标目录。</summary>
-        private List<Rule> CopyRulesWithNumber(List<Rule> rules, string baseName, string newName, int number)
+        /// <summary>深拷贝规则集：目标路径优先按数据根换根（Id 化布局），否则整段替换基础名为新显示名；
+        /// 都不适用时末尾追加编号（拷贝功能文档 4.1），并预创建目标目录。</summary>
+        private List<Rule> CopyRulesWithNumber(List<Rule> rules, string baseName, string newName, int number,
+            string srcDataRoot = null, string newDataRoot = null)
         {
             var list = new List<Rule>();
             foreach (var r in rules)
@@ -1300,7 +1307,10 @@ namespace PathwinderMgt.Services
                 string target = copy.TargetDirectory;
                 if (!string.IsNullOrWhiteSpace(target))
                 {
-                    copy.TargetDirectory = NumberTargetDir(target.TrimEnd('\\', '/'), baseName, newName, number);
+                    // Id 化布局（data\<Id>\<规则名>）：换到拷贝记录自己的数据根，子目录名保持不变。
+                    // Id 不同即目录不同，无需编号；否则拷贝记录会把数据写进源程序的数据目录。
+                    copy.TargetDirectory = ReRootToNewDataRoot(target, srcDataRoot, newDataRoot)
+                        ?? NumberTargetDir(target.TrimEnd('\\', '/'), baseName, newName, number);
                     try { Directory.CreateDirectory(copy.TargetDirectory); }
                     catch (Exception ex)
                     {
@@ -1310,6 +1320,23 @@ namespace PathwinderMgt.Services
                 list.Add(copy);
             }
             return list;
+        }
+
+        /// <summary>
+        /// 规则目标位于源程序数据根之下时，替换为拷贝记录自己的数据根，保留相对子目录。
+        /// 不满足时返回 null，由调用方回落到按显示名编号的旧逻辑。
+        /// </summary>
+        private static string ReRootToNewDataRoot(string target, string srcDataRoot, string newDataRoot)
+        {
+            if (string.IsNullOrWhiteSpace(srcDataRoot) || string.IsNullOrWhiteSpace(newDataRoot)) return null;
+            string srcFull = Path.GetFullPath(srcDataRoot).TrimEnd('\\');
+            string targetFull;
+            try { targetFull = Path.GetFullPath(target).TrimEnd('\\'); }
+            catch { return null; }
+            const StringComparison cmp = StringComparison.OrdinalIgnoreCase;
+            if (!targetFull.StartsWith(srcFull + "\\", cmp)) return null;
+            string relative = targetFull.Substring(srcFull.Length + 1);
+            return Path.Combine(newDataRoot.TrimEnd('\\'), relative);
         }
 
         /// <summary>
@@ -1857,6 +1884,23 @@ namespace PathwinderMgt.Services
             return files;
         }
 
+        /// <summary>数据根是否与另一条记录共用（用于阻止整目录迁移把别人的数据搬走）。</summary>
+        private bool IsDataRootSharedWithOther(ProgramEntry p)
+        {
+            string mine;
+            try { mine = Path.GetFullPath(p.DataRoot).TrimEnd('\\'); }
+            catch { return false; }
+            foreach (var other in _cfg.Programs)
+            {
+                if (ReferenceEquals(other, p)) continue;
+                string theirs;
+                try { theirs = Path.GetFullPath(DataVolume.ProgramDataRoot(other)).TrimEnd('\\'); }
+                catch { continue; }
+                if (string.Equals(mine, theirs, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
         /// <summary>快捷方式的目标或参数首 token 是否指向该 Id 的原 exe。</summary>
         private static bool MatchesEntryTarget(string lnk, string id)
         {
@@ -1894,6 +1938,14 @@ namespace PathwinderMgt.Services
                         string.Equals(Path.GetFullPath(p.DataRoot).TrimEnd('\\'),
                                       Path.GetFullPath(target).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                         continue;
+                    // 数据根与其它记录共用（旧版拷贝缺陷留下的记录）：迁移会把另一条程序的数据整目录搬走，
+                    // 必须跳过，等用户删除重复的拷贝记录后再迁移
+                    if (IsDataRootSharedWithOther(p))
+                    {
+                        result.Pending++;
+                        Log.Warn($"数据目录与其它程序共用，跳过迁移（请删除重复的拷贝记录）：{p.DisplayName} {p.DataRoot}");
+                        continue;
+                    }
                     // 只有“有数据的目录”才需要等程序退出；空目录直接切换数据根
                     if (!DataVolume.IsEffectivelyEmpty(p.DataRoot) && IsTargetRunning(p))
                     {

@@ -1176,7 +1176,6 @@ namespace PathwinderMgt.Views
             TxtVirtDomain.Text = domain.Append('.').Append(suffixes[rng.Next(suffixes.Length)]).ToString();
 
             SaveVirtualDevice(discardContent: false);
-            ShowAutoSaveFeedback(TxtVirtDiskSerial);
             ResetVerifyStates();
         }
 
@@ -1800,6 +1799,9 @@ namespace PathwinderMgt.Views
                 var copy = _service.CopyProgram(_p);
                 ConfigManager.Save(_cfg);
                 LoadEntry(copy); // 当前详情页立即切换为拷贝出的新记录；主列表在窗口关闭后由既有 RefreshRows 刷新
+                // 拷贝记录的数据根与源记录不同，体积必须按新记录重算，否则卡片继续显示源程序的占用
+                _dataSizeBytes = -1;
+                _ = RefreshDataSizeAsync();
             }
             catch (PwException ex) { HandleError(ex); }
             catch (Exception ex) { HandleGeneric(ex); }
