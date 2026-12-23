@@ -33,6 +33,7 @@ Write-Host "Packaging target: $Target  (Cpp=$buildCpp, UI=$buildUi)" -Foreground
 # where it is cloned. Engines and UI both resolve their own paths relative to this.
 $ProjectRoot    = $PSScriptRoot
 $Solution       = Join-Path $ProjectRoot 'Pathwinder.sln'
+$OutputDir      = Join-Path $ProjectRoot 'Output'
 $PackageDir     = Join-Path $ProjectRoot 'Output\Package'
 $UiResources    = Join-Path $ProjectRoot 'dotnet-ui\resources'
 $VsWhere        = if ($env:VSWHERE_PATH) { $env:VSWHERE_PATH } else { "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" }
@@ -95,6 +96,12 @@ Write-Host "MSBuild: $msbuild" -ForegroundColor Green
 $env:CL = '/utf-8 /wd4828 /wd4819'
 
 if ($buildCpp) {
+    # 编译 DLL 前先清空 Output，避免残留旧产物混入打包结果。
+    if (Test-Path $OutputDir) {
+        Write-Host "`n[0/4] Cleaning $OutputDir ..." -ForegroundColor Cyan
+        Remove-Item $OutputDir -Recurse -Force
+    }
+
     Push-Location $ProjectRoot
 
     try {
@@ -138,6 +145,7 @@ if ($buildCpp) {
 
     Write-Host "`n[3/4] Packaging $zipName ..." -ForegroundColor Cyan
 
+    if (-not (Test-Path $PackageDir)) { New-Item $PackageDir -ItemType Directory -Force | Out-Null }
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
     if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 
