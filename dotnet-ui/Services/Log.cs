@@ -7,8 +7,9 @@ using System.Text;
 namespace PathwinderMgt.Services
 {
     /// <summary>
-    /// 管理器本地滚动日志：%LOCALAPPDATA%\PathwinderManager\logs\manager-yyyyMMdd.log，保留最近 7 天。
-    /// 与 FileLogger（安装目录 logs\manager.log）并存：这里按天分文件，便于随诊断包一起导出。
+    /// 管理器本地滚动日志：安装目录 logs\manager-yyyyMMdd.log，保留最近 7 天。
+    /// 与 FileLogger（同目录 logs\manager.log）写入同一文件夹，便于用户在一处排查；
+    /// 安装目录不可写（如装在 Program Files）时自动回退到 %LOCALAPPDATA%\PathwinderManager\logs。
     /// 线程安全；写入失败静默（日志不能影响主流程）。
     /// </summary>
     public static class Log
@@ -17,14 +18,33 @@ namespace PathwinderMgt.Services
         private const int RetainDays = 7;
 
         private static readonly object Sync = new();
-        private static readonly string DirPath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PathwinderManager", "logs");
+        private static readonly string DirPath = ResolveDirPath();
 
         /// <summary>上次清理过期日志的日期（每天最多扫一次目录）。</summary>
         private static DateTime _lastPruneDate = DateTime.MinValue;
 
         public static string Dir => DirPath;
+
+        /// <summary>解析日志目录：优先安装目录 logs\，写不进去才回退到 %LOCALAPPDATA%。</summary>
+        private static string ResolveDirPath()
+        {
+            try
+            {
+                string dir = AppPaths.LogDir;
+                Directory.CreateDirectory(dir);
+                // 用探针文件确认真的可写：装在 Program Files 时目录存在但只读
+                string probe = Path.Combine(dir, ".logwtest");
+                File.WriteAllText(probe, string.Empty);
+                try { File.Delete(probe); } catch { }
+                return dir;
+            }
+            catch
+            {
+                return Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PathwinderManager", "logs");
+            }
+        }
 
         /// <summary>当天日志文件路径。</summary>
         public static string CurrentFile => Path.Combine(DirPath, $"manager-{DateTime.Now:yyyyMMdd}.log");
@@ -84,7 +104,9 @@ namespace PathwinderMgt.Services
             Directory.CreateDirectory(staging);
             try
             {
-                CopyDirectory(Log.Dir, Path.Combine(staging, "logs"));
+                // 合并后 Log.Dir 通常就是安装目录，避免同一批文件被打两份
+                if (!string.Equals(Log.Dir, AppPaths.LogDir, StringComparison.OrdinalIgnoreCase))
+                    CopyDirectory(Log.Dir, Path.Combine(staging, "logs"));
                 CopyDirectory(AppPaths.LogDir, Path.Combine(staging, "install-logs"));
                 CopyDesktopLogs(staging);
                 if (File.Exists(AppPaths.ConfigPath))
