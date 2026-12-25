@@ -240,9 +240,14 @@ namespace PathwinderMgt.Views
             UpdateFilterCounts();         // 筛选数量徽章
         }
 
-        /// <summary>窗口标题：应用名 + 版本号（版本来自 csproj 的 &lt;Version&gt;，与「说明」窗口一致）。</summary>
+        /// <summary>窗口标题：首页显示应用名 + 版本号；详情页显示当前程序名（单窗口语义下的层级线索）。</summary>
         private void UpdateTitle()
         {
+            if (_page != null)
+            {
+                Title = _page.ProgramName;
+                return;
+            }
             var version = typeof(MainWindow).Assembly.GetName().Version;
             Title = version == null
                 ? Loc.T("L_Main_Title")
@@ -717,10 +722,14 @@ namespace PathwinderMgt.Views
         // ---------------- 拖入（文档 5.1.1）----------------
 
         private void Window_DragOver(object sender, DragEventArgs e)
-            => e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            => e.Effects = _page == null && e.Data.GetDataPresent(DataFormats.FileDrop)
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
 
         private async void Window_Drop(object sender, DragEventArgs e)
         {
+            // 详情页打开时不接受拖入：首页被隐藏，导入结果无处展示
+            if (_page != null) return;
             if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
             var files = (string[])e.Data.GetData(DataFormats.FileDrop);
             await RegisterFilesAsync(files);
@@ -1017,6 +1026,26 @@ namespace PathwinderMgt.Views
             return tcs.Task;
         }
 
+        /// <summary>在独立 STA 线程上执行并返回结果（异常原样抛回调用方）。</summary>
+        private static Task<T> RunOnStaThreadAsync<T>(Func<T> func)
+        {
+            var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new System.Threading.Thread(() =>
+            {
+                try
+                {
+                    tcs.TrySetResult(func());
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+            }) { IsBackground = true, Name = "Pathwinder-Busy" };
+            thread.SetApartmentState(System.Threading.ApartmentState.STA);
+            thread.Start();
+            return tcs.Task;
+        }
+
         /// <summary>显示忙碌遮罩（带不确定进度条）。</summary>
         private void ShowBusy(string text)
         {
@@ -1104,37 +1133,42 @@ namespace PathwinderMgt.Views
                 Loc.T("L_Main_RulesEmptyTitle"), MessageBoxButton.YesNo) == MessageBoxResult.Yes;
         }
 
-        private void BtnAddAll_Click(object sender, RoutedEventArgs e)
+        private async void BtnAddAll_Click(object sender, RoutedEventArgs e)
         {
-            var targets = Rows.Where(r => r.CanAdd).ToList();
+            // 与筛选视图联动：只对待当前可见且可添加的行执行
+            var targets = Rows.Where(FilterRow).Where(r => r.CanAdd).ToList();
             if (targets.Count == 0) { QuietMessageBox.Show(Loc.T("L_Main_NoAddTargets"), Loc.T("L_Common_Warning")); return; }
             if (ConfirmEmptyRules(targets) != true) return;
 
-            var errors = RunBatch(targets, p => _service.ApplyInstruction(p, allowEmptyRules: true), out bool denied);
+            var (errors, denied) = await RunBatchAsync(Loc.T("L_Main_BusyAddAll", targets.Count), targets,
+                p => _service.ApplyInstruction(p, allowEmptyRules: true));
             ConfigManager.Save(_cfg);
             RefreshRows();
             ReportBatch(Loc.T("L_Main_OpAddAll"), targets.Count, errors);
             if (denied) App.AskRestartElevated();
         }
 
-        private void BtnRemoveAll_Click(object sender, RoutedEventArgs e)
+        private async void BtnRemoveAll_Click(object sender, RoutedEventArgs e)
         {
-            var targets = Rows.Where(r => r.CanRemove).ToList();
+            // 与筛选视图联动：只对待当前可见且可移除的行执行
+            var targets = Rows.Where(FilterRow).Where(r => r.CanRemove).ToList();
             if (targets.Count == 0) { QuietMessageBox.Show(Loc.T("L_Main_NoRemoveTargets"), Loc.T("L_Common_Warning")); return; }
             if (QuietMessageBox.Show(Loc.T("L_Main_ConfirmRemoveAll", targets.Count),
                     Loc.T("L_Main_Confirm"), MessageBoxButton.OKCancel) != MessageBoxResult.OK) return;
 
-            var errors = RunBatch(targets, p => _service.RemoveInstruction(p), out _);
+            var (errors, _) = await RunBatchAsync(Loc.T("L_Main_BusyRemoveAll", targets.Count), targets,
+                p => _service.RemoveInstruction(p));
             ConfigManager.Save(_cfg);
             RefreshRows();
             ReportBatch(Loc.T("L_Main_OpRemoveAll"), targets.Count, errors);
         }
 
-        private List<string> RunBatch(List<RowVM> targets, Action<ProgramEntry> action,
-            out bool permissionDenied)
+        /// <summary>批量操作主体：逐行执行，单个失败不影响其余（错误文案带程序名）。</summary>
+        private static (List<string> Errors, bool PermissionDenied) RunBatchCore(
+            List<RowVM> targets, Action<ProgramEntry> action, Action<string> log)
         {
             var errors = new List<string>();
-            permissionDenied = false;
+            bool permissionDenied = false;
             foreach (var row in targets)
             {
                 try { action(row.P); }
@@ -1145,11 +1179,32 @@ namespace PathwinderMgt.Views
                 }
                 catch (Exception ex)
                 {
-                    _service?.Log.Error("批量操作未处理异常：" + ex);
+                    log?.Invoke("批量操作未处理异常：" + ex);
                     errors.Add($"「{row.P.DisplayName}」：{ex.Message}");
                 }
             }
-            return errors;
+            return (errors, permissionDenied);
+        }
+
+        /// <summary>
+        /// 带等待遮罩地在后台执行批量操作。批量操作包含大量文件/COM 操作，放在 UI 线程会让遮罩卡住，
+        /// 因此统一走独立 STA 线程；遮罩至少停留 700ms，避免瞬间完成时一闪而过。
+        /// </summary>
+        private async Task<(List<string> Errors, bool PermissionDenied)> RunBatchAsync(
+            string busyText, List<RowVM> targets, Action<ProgramEntry> action)
+        {
+            ShowBusy(busyText);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                return await RunOnStaThreadAsync(() => RunBatchCore(targets, action, m => _service?.Log.Error(m)));
+            }
+            finally
+            {
+                int remain = 700 - (int)watch.ElapsedMilliseconds;
+                if (remain > 0) await Task.Delay(remain);
+                HideBusy();
+            }
         }
 
         private void ReportBatch(string op, int total, List<string> errors)
@@ -1163,60 +1218,76 @@ namespace PathwinderMgt.Views
 
         // ---------------- 全部删除记录 ----------------
 
-        /// <summary>删除全部程序记录：二次确认 → 加载状态 → 批量 DeleteEntry → 成功提示。标记为"不管理"的程序自动跳过。</summary>
+        /// <summary>
+        /// 删除记录：与筛选视图联动——删除范围是当前筛选/搜索后可见的行（如筛选「不管理」就只删这些）；
+        /// 未启用筛选时沿用旧规则，跳过标记为"不管理"的记录。
+        /// </summary>
         private async void BtnDeleteAll_Click(object sender, RoutedEventArgs e)
         {
-            // 标记为"不管理"的程序不参与批量操作
-            int count = _cfg.Programs.Count(p => !p.Excluded);
+            bool filtered = FilterActive;
+            // 可见行按当前筛选谓词即时计算，避免搜索防抖导致读到上一帧的视图
+            var visible = Rows.Where(FilterRow).ToList();
+            var targets = filtered ? visible : visible.Where(r => !r.P.Excluded).ToList();
+            int count = targets.Count;
+            int skipped = visible.Count - count;
+
             if (count == 0)
             {
                 QuietMessageBox.Show(
-                    _cfg.Programs.Count > 0
-                        ? Loc.T("L_Main_DeleteAllNoneExcluded")
-                        : Loc.T("L_Main_DeleteAllNone"),
+                    filtered
+                        ? Loc.T("L_Main_DeleteAllNoneFiltered")
+                        : _cfg.Programs.Count > 0
+                            ? Loc.T("L_Main_DeleteAllNoneExcluded")
+                            : Loc.T("L_Main_DeleteAllNone"),
                     Loc.T("L_Common_Warning"), MessageBoxButton.OK, MessageKind.Info);
                 return;
             }
-            int skipped = _cfg.Programs.Count - count;
 
             var result = QuietMessageBox.Show(
-                Loc.T("L_Main_DeleteAllConfirm", count) +
-                (skipped > 0 ? Loc.T("L_Main_DeleteAllSkipped", skipped) : ""),
+                (filtered
+                    ? Loc.T("L_Main_DeleteAllConfirmFiltered", count)
+                    : Loc.T("L_Main_DeleteAllConfirm", count)) +
+                (!filtered && skipped > 0 ? Loc.T("L_Main_DeleteAllSkipped", skipped) : ""),
                 Loc.T("L_Main_DeleteAllTitle"), MessageBoxButton.YesNo, MessageKind.Warning, MessageBoxResult.No);
             if (result != MessageBoxResult.Yes) return;
 
             var btn = sender as Button;
             object originalContent = btn?.Content;
+            if (btn != null)
+            {
+                btn.IsEnabled = false;
+                btn.Content = Loc.T("L_Main_Deleting");
+            }
+            StatusText.Text = Loc.T("L_Main_DeletingAllStatus");
+            ShowBusy(Loc.T("L_Main_DeletingAllStatus"));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
             try
             {
-                // 加载状态：禁用按钮、显示"删除中..."、等待光标、状态栏提示
-                if (btn != null)
-                {
-                    btn.IsEnabled = false;
-                    btn.Content = Loc.T("L_Main_Deleting");
-                }
-                Cursor = Cursors.Wait;
-                StatusText.Text = Loc.T("L_Main_DeletingAllStatus");
-                await Task.Delay(50); // 让 UI 渲染加载状态
-
                 var errors = new List<string>();
                 // 复制一份再遍历，DeleteEntry 会从 _cfg.Programs 移除项
-                var programs = _cfg.Programs.Where(p => !p.Excluded).ToList();
-                foreach (var p in programs)
+                await RunOnStaThreadAsync(() =>
                 {
-                    try
+                    foreach (var row in targets)
                     {
-                        _service.DeleteEntry(p);
+                        try
+                        {
+                            _service.DeleteEntry(row.P);
+                        }
+                        catch (Exception ex)
+                        {
+                            _service?.Log.Error($"删除记录失败 {row.P.DisplayName}：{ex}");
+                            errors.Add($"「{row.P.DisplayName}」：{ex.Message}");
+                        }
                     }
-                    catch (Exception ex)
-                    {
-                        _service?.Log.Error($"删除记录失败 {p.DisplayName}：{ex}");
-                        errors.Add($"「{p.DisplayName}」：{ex.Message}");
-                    }
-                }
+                });
 
                 ConfigManager.Save(_cfg);
                 RefreshRows();
+
+                // 结果提示前先收起遮罩：遮罩至少停留 700ms，避免记录少时动画一闪而过
+                int remain = 700 - (int)watch.ElapsedMilliseconds;
+                if (remain > 0) await Task.Delay(remain);
+                HideBusy();
 
                 if (errors.Count == 0)
                 {
@@ -1235,17 +1306,22 @@ namespace PathwinderMgt.Views
             }
             finally
             {
-                // 恢复按钮状态
+                HideBusy();
+                Cursor = Cursors.Arrow;
                 if (btn != null)
                 {
                     btn.IsEnabled = true;
                     btn.Content = originalContent;
                 }
-                Cursor = Cursors.Arrow;
             }
         }
 
         // ---------------- 详情 / 全局规则 ----------------
+
+        /// <summary>当前显示的详情页；null 表示停留在首页。</summary>
+        private ProgramView _page;
+        /// <summary>打开详情页时那一行的 Id：返回时按它就地刷新列表行（拷贝/删除导致记录数变化则整表刷新）。</summary>
+        private string _pageEntryId;
 
         private void BtnDetail_Click(object sender, RoutedEventArgs e)
         {
@@ -1257,63 +1333,48 @@ namespace PathwinderMgt.Views
             if (LvPrograms.SelectedItem is RowVM row) OpenDetail(row.P);
         }
 
+        /// <summary>
+        /// 打开详情页：详情是主窗口内的页面，与首页互斥显示（不再是独立窗口）。
+        /// 首页只做 Collapsed 保活、不卸载，返回时列表不重建、滚动位置与筛选状态原样保留。
+        /// </summary>
         private void OpenDetail(ProgramEntry p)
         {
-            var dlg = new ProgramWindow(_cfg, p, _service) { Owner = this };
-            // 任务栏只有主窗口图标（详情 ShowInTaskbar=False），详情的「最小化」由 ProgramWindow
-            // 拦截后转交给主窗口，因此这里只处理还原：还原后前台会落在主窗口（模态期间是禁用窗口），
-            // 立即把前台还给详情页，避免键盘输入丢失。
-            // 不要再用定时器错开两窗口：那段时间主窗口正好盖住详情页（尤其是最大化的主窗口）。
-            //
-            // 另一处遮挡来自 DWM：任务栏还原的过渡动画在合成层播放，动画层不受窗口 z 序约束，
-            // 即使详情已在主窗口之上，动画期间仍会看到首页盖住详情好几帧。详情打开期间禁用
-            // 主窗口的 DWM 过渡，让还原瞬时完成，两个窗口在同一帧出现；关闭详情后恢复动画。
-            // 详情窗口同样从一开始就禁用过渡：淡入的窗口是半透明的，动画期间会透出后面的首页；
-            // 首帧之前的窗口表面已由 ProgramWindow 用主题底色擦过，不需要靠淡入来遮白底。
-            bool ownerMinimized = false;
-            void OwnerStateChanged(object sender, EventArgs e)
-            {
-                if (WindowState == WindowState.Minimized) { ownerMinimized = true; return; }
-                if (!ownerMinimized) return;
-                ownerMinimized = false;
-                // 兜底：绕过钩子被最小化的详情（如 Win+D），同帧恢复，避免只剩主窗口
-                if (dlg.WindowState == WindowState.Minimized) dlg.WindowState = WindowState.Normal;
-                // 系统把 owner 还原后，owned 详情通常要再过约 30ms 才显示，中间会露出首页；
-                // 这里主动同轮显示，两个窗口一起合成。
-                dlg.ShowImmediately();
-                dlg.Activate();
-                // 任务栏还原后 shell 还可能再把前台给主窗口（模态期间是禁用窗口）：等消息队列
-                // 空下来复核一次，把焦点留在详情页；这不是延时展示，只补前台状态。
-                dlg.Dispatcher.BeginInvoke(new Action(() =>
-                {
-                    if (dlg.IsVisible && !dlg.IsActive) dlg.Activate();
-                }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
-            }
-            StateChanged += OwnerStateChanged;
-            try
-            {
-                DwmEffects.SetTransitionsDisabled(this, true);
-                dlg.SourceInitialized += (_, _) => DwmEffects.SetTransitionsDisabled(dlg, true);
-                dlg.ShowDialog();
-            }
-            finally
-            {
-                StateChanged -= OwnerStateChanged;
-                DwmEffects.SetTransitionsDisabled(this, false);
-            }
+            if (_page != null) return; // 单页面语义：已在详情页时忽略重复打开
+            var view = new ProgramView(_cfg, p, _service);
+            view.ReturnRequested += (_, _) => CloseProgramPage();
+            view.EntryChanged += (_, _) => UpdateTitle(); // 页内「拷贝记录」会切换到新记录
+            _page = view;
+            _pageEntryId = p.Id;
+            PageHost.Content = view;
+            PageHost.Visibility = Visibility.Visible;
+            HomeRoot.Visibility = Visibility.Collapsed;
+            UpdateTitle();
+        }
+
+        /// <summary>返回列表：卸载详情页、恢复首页，刷新受影响的列表行并处理删除记录的撤销条。</summary>
+        private void CloseProgramPage()
+        {
+            var view = _page;
+            if (view == null) return;
+            _page = null;
+            var deleted = view.DeletedInfo;
+            PageHost.Content = null;
+            PageHost.Visibility = Visibility.Collapsed;
+            HomeRoot.Visibility = Visibility.Visible;
+            UpdateTitle();
             ConfigManager.Save(_cfg);
-            // 只刷新受影响的那一行。详情窗口保存时会用拷贝替换成新的 ProgramEntry 实例，
+            // 只刷新受影响的那一行。详情页保存时会用拷贝替换成新的 ProgramEntry 实例，
             // 若走 RefreshRows() 会因引用不等而整表 Clear()+Add()，把滚动位置冲回顶部。
-            RefreshRowAfterDetail(p.Id);
-            // 详情页删除记录后窗口已关闭，撤销条改由主窗口底部显示
-            if (dlg.DeletedInfo != null) ShowUndoDeletedRecord(dlg.DeletedInfo);
+            RefreshRowAfterDetail(_pageEntryId);
+            // 详情页删除记录后撤销条改由主窗口底部显示
+            if (deleted != null) ShowUndoDeletedRecord(deleted);
         }
 
         /// <summary>
         /// 撤销「删除记录」：把缓存的记录放回原位置；删除前仍受管时按最新规则重建工作区与快捷方式。
         /// 记录能恢复但重建指令失败时，单独提示（提示文案不再谎报"撤销失败"）。
         /// </summary>
-        private void ShowUndoDeletedRecord(ProgramWindow.DeletedProgram deleted)
+        private void ShowUndoDeletedRecord(ProgramView.DeletedProgram deleted)
         {
             _undoBar.Show(Loc.T("L_Undo_RecordDeleted", deleted.Entry.DisplayName), () =>
             {
@@ -1419,6 +1480,8 @@ namespace PathwinderMgt.Views
         /// <summary>主窗口快捷键（I4）：F5 刷新、Ctrl+N 添加程序、Ctrl+F 聚焦搜索、Esc 清空搜索。</summary>
         private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
         {
+            // 首页快捷键只在首页生效：详情页打开时 F5/Ctrl+N/Ctrl+F 作用的是隐藏的首页
+            if (_page != null) return;
             bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control;
 
             if (e.Key == Key.F5)
@@ -1580,7 +1643,7 @@ namespace PathwinderMgt.Views
             return new OptionMessageResult { Result = dialog.Result, Checked = dialog.OptionChecked };
         }
 
-        /// <summary>确定宿主窗口后以模态方式打开；没有活动窗口时居中屏幕显示。</summary>
+        /// <summary>确定宿主窗口后以模态方式打开：始终在程序窗口内居中（由 MessageDialog 兜底到主窗口）。</summary>
         private static void ShowDialog(Window owner, MessageDialog dialog)
         {
             var effectiveOwner = owner
@@ -1588,10 +1651,6 @@ namespace PathwinderMgt.Views
             if (effectiveOwner != null && effectiveOwner != dialog && effectiveOwner.IsVisible)
             {
                 dialog.Owner = effectiveOwner;
-            }
-            else
-            {
-                dialog.WindowStartupLocation = WindowStartupLocation.CenterScreen;
             }
             dialog.ShowDialog();
         }

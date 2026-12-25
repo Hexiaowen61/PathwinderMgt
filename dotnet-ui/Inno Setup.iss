@@ -19,7 +19,7 @@
 [Setup]
 AppName=Pathwinder管理器
 ; AppVersion 可带 SemVer 后缀（如 1.2.1-beta），安装包卸载入口会原样展示
-AppVersion=1.0.9-beta
+AppVersion=1.0.9
 ; 关键：设置 Setup.exe 自身的文件版本（鼠标悬停看到的版本号）
 ; 文件版本必须是纯数字四段，不能带 -beta 后缀
 ; 不加此项时默认 0.0.0.0

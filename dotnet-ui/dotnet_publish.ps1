@@ -122,6 +122,9 @@ if ($LASTEXITCODE -ne 0) { Write-Error "dotnet publish 失败，退出码 $LASTE
 # 瘦身：WPF 自包含发布会把整个 Microsoft.WindowsDesktop.App 运行时拷过来，其中同时包含
 # WinForms 及其设计器程序集。本项目对 System.Windows.Forms 零引用，这些文件不会被加载，
 # 删除后不影响运行（约省 21.6 MB）。若将来引入 WinForms/设计器 API，需从名单中移除对应项。
+# 注意：Accessibility.dll 不能删——它不是 WinForms 专用，WPF 的 UI 自动化链路
+# （UIAutomationClient/Provider，用于屏幕阅读器、远程控制、自动化工具）会在运行时加载它，
+# 缺失会抛 FileNotFoundException 并被全局异常兜底弹窗（"发生未预期的错误"）。
 $winFormsAssemblies = @(
     'System.Windows.Forms.dll',
     'System.Windows.Forms.Design.dll',
@@ -130,8 +133,7 @@ $winFormsAssemblies = @(
     'Microsoft.VisualBasic.Forms.dll',
     'WindowsFormsIntegration.dll',
     'System.Design.dll',
-    'System.Drawing.Design.dll',
-    'Accessibility.dll'
+    'System.Drawing.Design.dll'
 )
 $publishDir = Join-Path $PSScriptRoot 'publish'
 $removedBytes = 0

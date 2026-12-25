@@ -96,7 +96,7 @@
                                Orientation="Vertical"
                                HorizontalAlignment="Right"
                                VerticalAlignment="Stretch"
-                               Margin="0,2,2,2"
+                               Margin="0,2,0,2"
                                Width="8"
                                ViewportSize="{TemplateBinding ViewportHeight}"
                                Maximum="{TemplateBinding ScrollableHeight}"
@@ -296,6 +296,15 @@
             <!-- 输入框下方的红色校验提示（无错误时由代码折叠） -->
             <Style x:Key="FieldErrorText" TargetType="TextBlock">
                 <Setter Property="Foreground" Value="{DynamicResource Danger}"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="TextWrapping" Value="Wrap"/>
+                <Setter Property="Margin" Value="0,3,0,0"/>
+                <Setter Property="Visibility" Value="Collapsed"/>
+            </Style>
+
+            <!-- 黄色提醒：只提示不阻断保存（如源目录不存在，属 Pathwinder 支持的合法状态） -->
+            <Style x:Key="FieldWarnText" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{DynamicResource StatusWarnFg}"/>
                 <Setter Property="FontSize" Value="12"/>
                 <Setter Property="TextWrapping" Value="Wrap"/>
                 <Setter Property="Margin" Value="0,3,0,0"/>

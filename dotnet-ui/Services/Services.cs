@@ -630,13 +630,9 @@ namespace PathwinderMgt.Services
                 if (!origins.Add(r.OriginDirectory.TrimEnd('\\')))
                     return Loc.T("L_Rule_DuplicateOrigin", r.Name);
 
-                // 排除规则：只要求源目录存在，不参与目标目录重复/嵌套校验
-                if (r.Exclude)
-                {
-                    if (!Directory.Exists(r.OriginDirectory))
-                        return Loc.T("L_Rule_OriginMissing", r.Name);
-                    continue;
-                }
+                // 排除规则：只参与源目录重复校验，不参与目标目录重复/嵌套校验。
+                // 源目录不存在不判错：引擎支持该状态，且用户常在程序首次运行前就预先配置。
+                if (r.Exclude) continue;
 
                 for (int j = 0; j < targets.Count; j++)
                 {
@@ -682,7 +678,13 @@ namespace PathwinderMgt.Services
             }
             else if (!Directory.Exists(r.OriginDirectory))
             {
-                result.Origin = Loc.T("L_Rule_OriginMissing", r.Name);
+                // 源目录不存在是引擎明确支持的合法状态：FilesystemDirectorBuilder 的约束是
+                // “要么不存在，要么是真实目录”，只有“存在但不是文件夹”才会在加载时被拒绝。
+                // 因此不存在只给黄色提醒（不阻断保存），存在但不是文件夹才判错。
+                if (File.Exists(r.OriginDirectory.TrimEnd('\\')))
+                    result.Origin = Loc.T("L_Rule_OriginIsFile", r.Name);
+                else
+                    result.OriginWarning = Loc.T("L_Rule_OriginMissingWarn");
             }
             else if (rest.Any(o => string.Equals(o.OriginDirectory?.TrimEnd('\\'),
                 r.OriginDirectory.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)))
@@ -741,12 +743,352 @@ namespace PathwinderMgt.Services
         }
     }
 
+    // ===================== 清空源目录（释放源盘空间）=====================
+
+    /// <summary>清空前的源目录快照：顶层条目名用于与目标目录比对差异。</summary>
+    public class SourceSnapshot
+    {
+        public List<string> TopLevel { get; } = new List<string>();
+        public long FileCount { get; set; }
+        public long Bytes { get; set; }
+        /// <summary>达到统计上限后停止统计，文件数与体积只是下限值。</summary>
+        public bool Truncated { get; set; }
+    }
+
+    /// <summary>删除源目录的执行结果。</summary>
+    public class DeleteResult
+    {
+        /// <summary>源目录文件夹是否已从原位置消失。</summary>
+        public bool DirectoryRemoved { get; set; }
+        /// <summary>是否已成功移入回收站（可从回收站还原）。</summary>
+        public bool Recycled { get; set; }
+        /// <summary>失败原因（Recycled 为 false 时有效）。</summary>
+        public string Error { get; set; }
+    }
+
+    /// <summary>
+    /// 「删除源目录」的结构守卫与执行。重定向生效后源目录中的数据通常是冗余的，
+    /// 但用户可能选中很高级的目录（如 C:\Users），误删会破坏系统数据，
+    /// 因此执行前必须先通过守卫，并由调用方做二次确认。删除走回收站，可随时还原。
+    /// </summary>
+    public static class OriginCleaner
+    {
+        /// <summary>单次统计的文件数上限：防止在超大目录上统计耗时过长。</summary>
+        private const int MaxCountedEntries = 200000;
+
+        /// <summary>
+        /// 清空前检查：返回 null 表示允许清空，否则返回拒绝原因（已本地化）。
+        /// <paramref name="allRules"/> 应包含当前规则在内的全部规则（含列表中的草稿）。
+        /// </summary>
+        public static string BlockReason(Rule rule, IEnumerable<Rule> allRules)
+        {
+            string origin = Normalize(rule?.OriginDirectory);
+            if (rule == null || origin.Length == 0) return Loc.T("L_Clean_NotExist");
+            if (rule.Exclude) return Loc.T("L_Clean_BlockExclude");
+            if (!Directory.Exists(origin)) return Loc.T("L_Clean_NotExist");
+
+            // 盘符根（含 UNC 根）
+            if (string.Equals(origin, Normalize(Path.GetPathRoot(origin)), StringComparison.OrdinalIgnoreCase))
+                return Loc.T("L_Clean_BlockRoot");
+
+            // 系统与用户目录本身，以及它们的任何上级（C:\Users 由此命中用户主目录的上级）
+            foreach (string protectedDir in ProtectedDirectories())
+            {
+                if (IsSameOrAncestor(origin, protectedDir))
+                    return Loc.T("L_Clean_BlockProtected", protectedDir);
+            }
+
+            // 管理器自身安装目录：清空会破坏程序本体
+            if (IsSameOrAncestor(origin, AppPaths.AppDir) || IsSameOrAncestor(AppPaths.AppDir, origin))
+                return Loc.T("L_Clean_BlockInstall", AppPaths.AppDir);
+
+            var rules = allRules?.Where(r => r != null).ToList() ?? new List<Rule>();
+
+            // 是其它规则的源目录或其上级：会连带清掉别的规则的数据来源。
+            // 源目录与自身相同时也视为「自己」，否则草稿副本会被误判成另一条规则。
+            string ownOrigin = Normalize(rule.OriginDirectory);
+            foreach (var other in rules)
+            {
+                if (ReferenceEquals(other, rule)) continue;
+                string otherOrigin = Normalize(other.OriginDirectory);
+                if (otherOrigin.Length == 0) continue;
+                if (string.Equals(otherOrigin, ownOrigin, StringComparison.OrdinalIgnoreCase)) continue;
+                if (IsSameOrAncestor(origin, otherOrigin))
+                    return Loc.T("L_Clean_BlockOtherOrigin", other.Name, otherOrigin);
+            }
+
+            // 任何规则（含本条）的目标目录位于源目录内部时，清空会把重定向数据一起删掉
+            foreach (var other in rules)
+            {
+                if (other.Exclude) continue;
+                string target = Normalize(other.TargetDirectory);
+                if (target.Length == 0) continue;
+                if (IsSameOrAncestor(origin, target))
+                    return Loc.T("L_Clean_BlockTarget", other.Name, target);
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// 统计源目录的顶层条目名、文件数与总体积（重解析点不进入，超上限即停止）。
+        /// 传入 <paramref name="cancellationToken"/> 时可在遍历中随时中止（用户关掉确认框即取消）。
+        /// </summary>
+        public static SourceSnapshot Measure(string directory, CancellationToken cancellationToken = default)
+        {
+            var snapshot = new SourceSnapshot();
+            string dir = Normalize(directory);
+            if (dir.Length == 0 || !Directory.Exists(dir)) return snapshot;
+
+            try
+            {
+                foreach (var info in new DirectoryInfo(dir).EnumerateFileSystemInfos())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    snapshot.TopLevel.Add(info.Name);
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* 权限不足时按空列表处理，实际删除阶段会逐项报错 */ }
+
+            var options = new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                IgnoreInaccessible = true,
+                // 跳过 junction/符号链接：既不统计到别的盘上，也不会形成目录环
+                AttributesToSkip = FileAttributes.ReparsePoint
+            };
+            try
+            {
+                foreach (var info in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", options))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (info is FileInfo file)
+                    {
+                        snapshot.FileCount++;
+                        snapshot.Bytes += file.Length;
+                    }
+                    if (snapshot.FileCount >= MaxCountedEntries)
+                    {
+                        snapshot.Truncated = true;
+                        break;
+                    }
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { /* 常见于访问被拒绝，已统计部分照常返回 */ }
+
+            return snapshot;
+        }
+
+        /// <summary>返回只存在于源目录、目标目录里没有的顶层条目（清空后会彻底丢失）。</summary>
+        public static List<string> MissingInTarget(SourceSnapshot snapshot, string targetDirectory)
+        {
+            var missing = new List<string>();
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string target = Normalize(targetDirectory);
+            if (target.Length > 0 && Directory.Exists(target))
+            {
+                try
+                {
+                    foreach (var info in new DirectoryInfo(target).EnumerateFileSystemInfos())
+                        existing.Add(info.Name);
+                }
+                catch { /* 读不到目标目录时按“目标为空”处理，让用户看到全部差异 */ }
+            }
+            foreach (string name in snapshot?.TopLevel ?? new List<string>())
+            {
+                if (!existing.Contains(name)) missing.Add(name);
+            }
+            return missing;
+        }
+
+        /// <summary>
+        /// 把源目录整体移入回收站（可从回收站还原），不做永久删除。
+        /// 回收站不可用或文件被占用时直接失败并返回原因，绝不退化成永久删除。
+        /// </summary>
+        public static DeleteResult DeleteOrigin(string directory)
+        {
+            var result = new DeleteResult();
+            string dir = Normalize(directory);
+            if (dir.Length == 0 || !Directory.Exists(dir)) return result;
+
+            // SHFileOperation 要求 STA 线程；放在独立 STA 线程里跑，避免阻塞 UI 线程
+            int shieldResult = 0;
+            var worker = new Thread(() => shieldResult = RecycleOnce(dir));
+            worker.SetApartmentState(ApartmentState.STA);
+            worker.IsBackground = true;
+            worker.Start();
+            worker.Join();
+
+            if (shieldResult == 0)
+            {
+                result.DirectoryRemoved = !Directory.Exists(dir);
+                result.Recycled = result.DirectoryRemoved;
+                if (!result.DirectoryRemoved) result.Error = Loc.T("L_Clean_StillPresent");
+                return result;
+            }
+
+            result.Error = DescribeShellError(shieldResult);
+            return result;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct SHFILEOPSTRUCTW
+        {
+            public IntPtr hwnd;
+            public uint wFunc;
+            public string pFrom;
+            public string pTo;
+            public ushort fFlags;
+            public int fAnyOperationsAborted;
+            public IntPtr hNameMappings;
+            public string lpszProgressTitle;
+        }
+
+        private const uint FO_DELETE = 0x0003;
+
+        /// <summary>允许撤销＝移入回收站。</summary>
+        private const ushort FOF_ALLOWUNDO = 0x0040;
+
+        /// <summary>不显示进度框（本程序已用遮罩提示）。</summary>
+        private const ushort FOF_SILENT = 0x0004;
+
+        /// <summary>不弹系统错误框，错误码由本程序翻译后提示。</summary>
+        private const ushort FOF_NOERRORUI = 0x0400;
+
+        /// <summary>
+        /// 若某项无法进入回收站、即将被永久删除，则弹系统警告让用户决定。
+        /// 该标志优先于“全部确认”，确保绝不静默永久删除。
+        /// </summary>
+        private const ushort FOF_WANTNUKEWARNING = 0x4000;
+
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHFileOperationW")]
+        private static extern int SHFileOperation(ref SHFILEOPSTRUCTW lpFileOp);
+
+        /// <summary>调用 Shell 把单个路径移入回收站；返回 0 表示成功。</summary>
+        private static int RecycleOnce(string path)
+        {
+            var operation = new SHFILEOPSTRUCTW
+            {
+                wFunc = FO_DELETE,
+                // pFrom 必须是双 null 结尾的多字符串
+                pFrom = path + "\0\0",
+                fFlags = FOF_ALLOWUNDO | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING
+            };
+            try
+            {
+                return SHFileOperation(ref operation);
+            }
+            catch
+            {
+                return -1;
+            }
+        }
+
+        /// <summary>把 Shell 的 DE_* 错误码翻译成可读原因。</summary>
+        private static string DescribeShellError(int code)
+        {
+            switch (code)
+            {
+                case 0x71: return Loc.T("L_Clean_ErrSameFile");
+                case 0x74: return Loc.T("L_Clean_ErrRoot");
+                case 0x75: return Loc.T("L_Clean_ErrCancelled");
+                case 0x78: return Loc.T("L_Clean_ErrAccessDenied");
+                case 0x7C: return Loc.T("L_Clean_ErrInvalid");
+                case 0x81: return Loc.T("L_Clean_ErrNameTooLong");
+                default: return Loc.T("L_Clean_ErrGeneric", "0x" + code.ToString("X"));
+            }
+        }
+
+        /// <summary>系统与用户目录清单：它们本身及其上级都不允许清空。</summary>
+        private static IEnumerable<string> ProtectedDirectories()
+        {
+            var folders = new[]
+            {
+                Environment.SpecialFolder.Windows,
+                Environment.SpecialFolder.System,
+                Environment.SpecialFolder.SystemX86,
+                Environment.SpecialFolder.ProgramFiles,
+                Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.CommonProgramFiles,
+                Environment.SpecialFolder.CommonProgramFilesX86,
+                Environment.SpecialFolder.UserProfile,
+                Environment.SpecialFolder.Desktop,
+                Environment.SpecialFolder.DesktopDirectory,
+                Environment.SpecialFolder.MyDocuments,
+                Environment.SpecialFolder.MyMusic,
+                Environment.SpecialFolder.MyPictures,
+                Environment.SpecialFolder.MyVideos,
+                Environment.SpecialFolder.ApplicationData,
+                Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolder.CommonApplicationData,
+                Environment.SpecialFolder.CommonDocuments,
+                Environment.SpecialFolder.CommonDesktopDirectory,
+                Environment.SpecialFolder.StartMenu,
+                Environment.SpecialFolder.CommonStartMenu,
+                Environment.SpecialFolder.Startup,
+                Environment.SpecialFolder.CommonStartup,
+                Environment.SpecialFolder.Favorites,
+                Environment.SpecialFolder.Templates,
+                Environment.SpecialFolder.CommonTemplates,
+                Environment.SpecialFolder.SendTo,
+                Environment.SpecialFolder.Recent,
+                Environment.SpecialFolder.InternetCache,
+                Environment.SpecialFolder.Cookies,
+                Environment.SpecialFolder.History,
+                Environment.SpecialFolder.Fonts,
+            };
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var folder in folders)
+            {
+                string path = null;
+                try { path = Environment.GetFolderPath(folder); } catch { }
+                path = Normalize(path);
+                if (path.Length > 0 && seen.Add(path)) yield return path;
+            }
+        }
+
+        /// <summary>
+        /// 规范化路径：展开为绝对路径。盘符根统一带上反斜杠（<c>D:\</c>），
+        /// 否则 <c>D:</c> 会被 Path 相关 API 当成「D 盘当前目录」而解析到别处。
+        /// </summary>
+        private static string Normalize(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            string p = path.Trim();
+            try
+            {
+                if (p.Length == 2 && p[1] == ':') p += "\\";
+                p = Path.GetFullPath(p);
+            }
+            catch { }
+            p = p.TrimEnd('\\');
+            return p.Length == 2 && p[1] == ':' ? p + "\\" : p;
+        }
+
+        /// <summary>ancestor 是否为 descendant 本身或其上级目录（大小写不敏感）。</summary>
+        private static bool IsSameOrAncestor(string ancestor, string descendant)
+        {
+            string a = Normalize(ancestor);
+            string d = Normalize(descendant);
+            if (a.Length == 0 || d.Length == 0) return false;
+            if (string.Equals(a, d, StringComparison.OrdinalIgnoreCase)) return true;
+            string prefix = a.EndsWith("\\") ? a : a + "\\";
+            return d.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
     /// <summary>规则编辑的逐字段错误文案（字段为 null/空串表示该字段无错）。</summary>
     public class RuleFieldErrors
     {
         public string Name { get; set; }
         public string Origin { get; set; }
         public string Target { get; set; }
+
+        /// <summary>黄色提醒（不阻断保存）：例如源目录不存在，属于引擎支持的合法状态。</summary>
+        public string OriginWarning { get; set; }
 
         public bool HasError =>
             !string.IsNullOrEmpty(Name) || !string.IsNullOrEmpty(Origin) || !string.IsNullOrEmpty(Target);
@@ -1003,23 +1345,39 @@ namespace PathwinderMgt.Services
 
         private static SemVer GetCurrentVersion()
         {
-            // 直接读 csproj 的 <Version> 字段，因为程序集名 Version 在 -beta 后缀下会被 CLR 强制剥离。
-            // csproj 与本程序集同目录，使用 AppContext.BaseDirectory 兜底。
+            // 真值源是程序集的 InformationalVersion：MSBuild 由 csproj 的 <Version> 生成，
+            // 会原样保留 -beta 之类的后缀（程序集名 Version 会被 CLR 剥离后缀，不能用）。
+            // 以前在 publish/安装目录里读不到 csproj 就退回写死的 "1.0.9-beta" 常量，
+            // 导致发布正式版后「关于」仍显示测试版，这里彻底去掉该常量。
+            var asm = typeof(UpdateChecker).Assembly;
+            string info = asm
+                .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+                .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+                .FirstOrDefault()?.InformationalVersion;
+            if (!string.IsNullOrWhiteSpace(info))
+            {
+                // 去掉 SourceLink 等附加的 "+<commit>" 元数据
+                int plus = info.IndexOf('+');
+                if (plus >= 0) info = info.Substring(0, plus);
+                var parsed = ParseVersion(info.Trim());
+                if (parsed != null) return parsed;
+            }
+
+            // 开发态：csproj 与程序集同目录时直接读 <Version>
             try
             {
-                string asmPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
+                string asmPath = asm.Location;
                 string dir = string.IsNullOrEmpty(asmPath)
                     ? AppContext.BaseDirectory
                     : System.IO.Path.GetDirectoryName(asmPath);
-                // publish 输出目录下没有 csproj；改用嵌入资源或 csproj 同目录的方案行不通时，退回到
-                // 编译期写死的常量（与 csproj <Version> 同步维护）。
-                string tag = TryReadCsprojVersion(dir) ?? "1.0.9-beta";
-                return ParseVersion(tag) ?? new SemVer(1, 0, 9, "beta");
+                string tag = TryReadCsprojVersion(dir);
+                var parsed = ParseVersion(tag);
+                if (parsed != null) return parsed;
             }
-            catch
-            {
-                return new SemVer(1, 0, 9, "beta");
-            }
+            catch { /* 读取 csproj 失败时退回程序集版本号 */ }
+
+            var v = asm.GetName().Version;
+            return new SemVer(v?.Major ?? 0, v?.Minor ?? 0, v?.Build ?? 0, null);
         }
 
         private static string TryReadCsprojVersion(string searchDir)

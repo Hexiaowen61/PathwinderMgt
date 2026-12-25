@@ -188,11 +188,11 @@ namespace PathwinderMgt.Services
             return Normalize(actual).SequenceEqual(Normalize(expected), StringComparer.Ordinal);
         }
 
-        /// <summary>每个普通规则的目标目录存在且可写（写临时文件再删）。</summary>
+        /// <summary>每个已启用普通规则的目标目录存在且可写（写临时文件再删）。停用规则不写入 ini、对该程序不生效，因此不参与检查。</summary>
         private static void CheckTargetDirs(List<Rule> rules, List<DiagnosticItem> items)
         {
             string name = Loc.T("L_Prog_DiagTargets");
-            var targets = rules.Where(r => !r.Exclude && !string.IsNullOrWhiteSpace(r.TargetDirectory)).ToList();
+            var targets = rules.Where(r => r.Enabled && !r.Exclude && !string.IsNullOrWhiteSpace(r.TargetDirectory)).ToList();
             if (targets.Count == 0)
             {
                 items.Add(new DiagnosticItem { Name = name, Passed = true, Detail = Loc.T("L_Prog_DiagNoRules") });

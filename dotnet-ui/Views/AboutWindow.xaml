@@ -114,9 +114,9 @@
                 <Border Grid.Column="0" Background="{DynamicResource SurfaceAlt}" CornerRadius="11,0,0,11">
                     <StackPanel Margin="12,16,12,12">
                         <RadioButton x:Name="NavBasic" GroupName="AboutNav" Style="{StaticResource NavItem}"
-                            IsChecked="True" Content="{DynamicResource L_About_NavBasic}"/>
+                            IsChecked="True" Checked="SectionNav_Checked" Content="{DynamicResource L_About_NavBasic}"/>
                         <RadioButton x:Name="NavNotes" GroupName="AboutNav" Style="{StaticResource NavItem}"
-                            Content="{DynamicResource L_About_Notes}"/>
+                            Checked="SectionNav_Checked" Content="{DynamicResource L_About_Notes}"/>
                         <RadioButton x:Name="NavOpenSource" GroupName="AboutNav" Style="{StaticResource NavItem}"
                             Content="{DynamicResource L_About_OpenSource}"/>
                         <RadioButton x:Name="NavChangelog" GroupName="AboutNav" Style="{StaticResource NavItem}"
@@ -252,28 +252,17 @@
                                 <Border Style="{StaticResource Card}">
                                     <StackPanel>
                                         <TextBlock Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_Intro}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Text="{DynamicResource L_About_Intro1}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Intro2}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Intro3}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Intro4}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Intro5}" />
+                                        <!-- 正文来自 resources\about.zh.md / about.en.md，改文案不需要改代码 -->
+                                        <FlowDocumentScrollViewer Name="TxtIntro" Margin="0,2,0,0" IsToolBarVisible="False"
+                                            VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
 
-                            <!-- 2. 使用注意事项 -->
-                            <StackPanel x:Name="SecNotes">
-                                <StackPanel.Style>
-                                    <Style TargetType="StackPanel">
+                            <!-- 2. 使用注意事项（与更新记录一致：卡片内独立滚动，高度跟随视口） -->
+                            <Grid x:Name="SecNotes" Height="{Binding ViewportHeight, ElementName=ContentScroll}">
+                                <Grid.Style>
+                                    <Style TargetType="Grid">
                                         <Setter Property="Visibility" Value="Collapsed"/>
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsChecked, ElementName=NavNotes}" Value="True">
@@ -281,37 +270,17 @@
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
-                                </StackPanel.Style>
+                                </Grid.Style>
 
-                                <Border Style="{StaticResource Card}">
-                                    <StackPanel>
-                                        <TextBlock Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_Notes}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Text="{DynamicResource L_About_Note1}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,4,0,0" Text="{DynamicResource L_About_Note2}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="18,2,0,0" Text="{DynamicResource L_About_Note2a}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="18,2,0,0" Text="{DynamicResource L_About_Note2b}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,8,0,0"
-                                            Text="{DynamicResource L_About_Note3}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Note4}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Note5}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Note6}" />
-                                        <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondary}" LineHeight="20"
-                                            Margin="0,6,0,0"
-                                            Text="{DynamicResource L_About_Note7}" />
-                                    </StackPanel>
+                                <Border Style="{StaticResource Card}" Margin="0">
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Top" Style="{StaticResource CardTitle}" Text="{DynamicResource L_About_Notes}" />
+                                        <!-- 正文来自 resources\about.zh.md / about.en.md 的「使用注意事项」小节 -->
+                                        <FlowDocumentScrollViewer Name="TxtNotes" Margin="0,2,0,0" IsToolBarVisible="False"
+                                            VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+                                    </DockPanel>
                                 </Border>
-                            </StackPanel>
+                            </Grid>
 
                             <!-- 3. 开源地址（三行链接 + 说明） -->
                             <StackPanel x:Name="SecOpenSource">

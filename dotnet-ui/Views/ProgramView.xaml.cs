@@ -1,15 +1,13 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Shapes;
@@ -19,8 +17,8 @@ using PathwinderMgt.Services;
 
 namespace PathwinderMgt.Views
 {
-    /// <summary>程序详情页（文档 8.2 / 5.2.2 / 4.3）。</summary>
-    public partial class ProgramWindow : Window
+    /// <summary>程序详情页（文档 8.2 / 5.2.2 / 4.3）。作为主窗口内的页面承载，不再是独立窗口。</summary>
+    public partial class ProgramView : UserControl
     {
         /// <summary>详情页删除记录后交给主窗口的撤销信息（记录克隆、原位置、删除前是否受管）。</summary>
         public sealed class DeletedProgram
@@ -30,8 +28,17 @@ namespace PathwinderMgt.Views
             public bool WasManaged { get; init; }
         }
 
-        /// <summary>本次详情页删除了记录时的撤销信息；窗口关闭后由主窗口据此显示撤销条。</summary>
+        /// <summary>本次详情页删除了记录时的撤销信息；返回列表后由主窗口据此显示撤销条。</summary>
         public DeletedProgram DeletedInfo { get; private set; }
+
+        /// <summary>请求返回列表（Esc、底部按钮、删除记录后）。主窗口据此卸载本页并恢复首页。</summary>
+        public event EventHandler ReturnRequested;
+
+        /// <summary>页内切换了记录（「拷贝记录」会切到新记录），主窗口据此刷新标题栏。</summary>
+        public event EventHandler EntryChanged;
+
+        /// <summary>当前页面对应的程序显示名（主窗口标题栏用）。</summary>
+        public string ProgramName => _p?.DisplayName;
 
         private readonly AppConfig _cfg;
         private ProgramEntry _p; // 拷贝后切换为新记录，去掉 readonly（拷贝功能文档第 6 节）
@@ -46,16 +53,14 @@ namespace PathwinderMgt.Views
         private System.Windows.Threading.DispatcherTimer _instructionUndoTimer;
         private int _instructionUndoLeft;
 
-        public ProgramWindow(AppConfig cfg, ProgramEntry p, ProgramService service)
+        public ProgramView(AppConfig cfg, ProgramEntry p, ProgramService service)
         {
             InitializeComponent();
-            // 首帧还没渲染出来时窗口会先以原生表面显示，深色主题下会闪白：
-            // 内容先置为透明，让首帧只显示窗口底色（窗口 Background 是主题色），
-            // 再由 ContentRendered 里的打开动画淡入内容。
+            // 首帧之前内容先置为透明，由 Loaded 里的打开动画淡入（页面底色来自 UserControl.Background）
             if (Content is FrameworkElement contentRoot) contentRoot.Opacity = 0;
-            // Esc 等同右上角叉叉：用冒泡阶段的 KeyDown，控件已处理的 Esc（如收起 ComboBox 下拉）不关窗口
+            // Esc 等同返回列表：用冒泡阶段的 KeyDown，控件已处理的 Esc（如收起 ComboBox 下拉）不拦截
             KeyDown += Window_KeyDown;
-            Closed += (_, _) => HideInstructionUndo();
+            Unloaded += (_, _) => HideInstructionUndo();
             _cfg = cfg;
             _service = service;
 
@@ -65,105 +70,24 @@ namespace PathwinderMgt.Views
 
             // 语言切换后指令内容等代码赋值的文本需重设
             Loc.LanguageChanged += OnLanguageChanged;
-            Closed += (_, _) => Loc.LanguageChanged -= OnLanguageChanged;
+            Unloaded += (_, _) => Loc.LanguageChanged -= OnLanguageChanged;
 
-            // 数据占用统计在窗口显示后于后台线程执行，不阻塞界面
+            // 数据占用统计在页面显示后于后台线程执行，不阻塞界面
             Loaded += ProgramWindow_Loaded;
 
-            // 打开动画：内容初始透明（构造函数里已置 Opacity=0），首帧渲染完成后淡入 + 内容轻微上浮，
-            // 掩盖「主窗口失活 → 详情出现」的硬切换闪烁
-            ContentRendered += (_, _) => PlayOpenAnimation();
-            // ContentRendered 只在首次渲染触发；从最小化还原走的是状态恢复，需要单独补一次动画
-            // （正常的「最小化」由 WndProc 转交主窗口，详情不会进入最小化，也就不会走到这里）
-            StateChanged += (_, _) =>
-            {
-                if (WindowState == WindowState.Minimized)
-                {
-                    _wasMinimized = true;
-                    // 兜底：极少数绕过 WM_SYSCOMMAND 钩子的最小化路径（如直接 ShowWindow）也把动作
-                    // 交给主窗口，保证详情不会单独最小化后既没有任务栏入口、又回不到前台
-                    MinimizeOwner();
-                    return;
-                }
-                if (!_wasMinimized) return;
-                _wasMinimized = false;
-                PlayOpenAnimation();
-            };
+            // 打开动画：内容初始透明（构造函数里已置 Opacity=0），首次渲染完成后淡入 + 内容轻微上浮
+            Loaded += (_, _) => PlayOpenAnimation();
+
+            // 下拉项显示文本按当前语言生成（XAML 只保留 Tag）
+            RefreshExcludeItemText();
 
             LoadEntry(p);
         }
 
-        private bool _wasMinimized; // 记录详情是否处于最小化，用于还原时重播打开动画
-        private HwndSource _hwndSource; // 拦截最小化命令用的窗口句柄钩子
-
-        private const int WM_SYSCOMMAND = 0x0112;
-        private const int SC_MINIMIZE = 0xF020;
-
-        /// <summary>
-        /// 详情与主窗口在任务栏上共用一个入口（详情 ShowInTaskbar=False）。详情自身永远不最小化：
-        /// 最小化动作一律转交主窗口，由系统把 owned 窗口随 owner 一起隐藏；从任务栏还原时，
-        /// 系统也会在同一轮消息里把详情一起显示，且保持「owned 窗口在 owner 之上」的 z 序。
-        /// 若让详情自己最小化，还原时系统是按普通最小化窗口来恢复它的，z 序会落到最大化主窗口
-        /// 下面（表现为首页盖住详情好几帧，直到再次激活），因此这里必须拦截 SC_MINIMIZE。
-        /// </summary>
-        protected override void OnSourceInitialized(EventArgs e)
-        {
-            base.OnSourceInitialized(e);
-            _hwndSource = PresentationSource.FromVisual(this) as HwndSource;
-            _hwndSource?.AddHook(WndProc);
-            // 首帧渲染前的系统白底与系统浅色标题栏，统一由 WindowSurface 处理
-            WindowSurface.Attach(this);
-        }
-
-        protected override void OnClosed(EventArgs e)
-        {
-            _hwndSource?.RemoveHook(WndProc);
-            _hwndSource = null;
-            base.OnClosed(e);
-        }
-
-        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-        {
-            // 低 4 位是系统命令的保留位，比较前先屏蔽；没有 owner 时不拦截，保留普通最小化行为
-            if (msg == WM_SYSCOMMAND && ((int)wParam & 0xFFF0) == SC_MINIMIZE && Owner != null)
-            {
-                handled = true;
-                MinimizeOwner();
-                return IntPtr.Zero;
-            }
-            return IntPtr.Zero;
-        }
-
-        /// <summary>把最小化落到主窗口上：详情由系统随 owner 一起隐藏，还原时也一起出现。</summary>
-        private void MinimizeOwner()
-        {
-            if (Owner is Window owner && owner.WindowState != WindowState.Minimized)
-                owner.WindowState = WindowState.Minimized;
-        }
-
-        [DllImport("user32.dll")]
-        private static extern bool ShowOwnedPopups(IntPtr hWnd, bool show);
-
-        /// <summary>
-        /// 主窗口还原时立刻把详情显示出来。系统自带的 owned 窗口显示要晚约 30ms（在 owner 还原
-        /// 之后单独一轮才 ShowWindow），这段空档会露出首页；这里在 owner 的 StateChanged 里主动
-        /// 一起显示，两个窗口在同一轮消息内完成，合成到同一帧。
-        /// </summary>
-        public void ShowImmediately()
-        {
-            if (Owner is not Window owner) return;
-            ShowOwnedPopups(new WindowInteropHelper(owner).Handle, true);
-            // 被 owner 隐藏过的窗口重新显示时，DWM 表面是白色，要等 WPF 重画才变深色。
-            // 显示后立刻用主题底色擦一遍客户区：即使 WPF 晚一两帧，看到的也只是深色窗口。
-            WindowSurface.FillNow(this);
-        }
-
-        /// <summary>详情打开/从最小化还原时的进入动画：500ms 内容淡入 + 轻微上浮。
-        /// 只动画内容容器：普通窗口（AllowsTransparency=false）的 Opacity 对窗口背景不可靠，
-        /// 会先闪一帧不透明背景（黑屏），因此窗口本身保持不透明，仅内容淡入。</summary>
+        /// <summary>页面进入动画：220ms 内容淡入 + 轻微上浮（页面切换不需要窗口打开那么重的仪式感）。</summary>
         private void PlayOpenAnimation()
         {
-            var dur = TimeSpan.FromMilliseconds(500);
+            var dur = TimeSpan.FromMilliseconds(220);
             var ease = new QuadraticEase { EasingMode = EasingMode.EaseOut };
             if (Content is FrameworkElement root)
             {
@@ -179,13 +103,14 @@ namespace PathwinderMgt.Views
 
         private void OnLanguageChanged()
         {
+            RefreshExcludeItemText();
             if (_p != null) RefreshManagedState();
             RefreshVerifySummary();
             RenderVirtGuide();
         }
 
         /// <summary>
-        /// 详情页快捷键（I4）：Esc 关闭（详情页各改动即时落盘，无未保存内容）；
+        /// 详情页快捷键（I4）：Esc 返回列表（详情页各改动即时落盘，无未保存内容）；
         /// Delete 删除选中的规则，走规则面板既有校验并二次确认。
         /// </summary>
         private void Window_KeyDown(object sender, KeyEventArgs e)
@@ -193,7 +118,7 @@ namespace PathwinderMgt.Views
             if (e.Key == Key.Escape)
             {
                 e.Handled = true;
-                Close();
+                RequestReturn();
                 return;
             }
             if (e.Key != Key.Delete) return;
@@ -213,10 +138,13 @@ namespace PathwinderMgt.Views
         private long _dataSizeBytes = -1;
         private bool _refreshingDataSize; // 防重入锁
 
+        /// <summary>请求返回列表：主窗口卸载本页、恢复首页，并处理列表刷新与撤销条。</summary>
+        private void RequestReturn() => ReturnRequested?.Invoke(this, EventArgs.Empty);
+
         private async void ProgramWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            // 首帧之前的系统白底：Loaded 里会做数据统计等初始化，先把客户区刷成主题底色
-            WindowSurface.FillNow(this);
+            // 页面刚加入可视树时把键盘焦点交给页面本身，保证没有控件聚焦时 Esc 也能返回
+            Focus();
             await RefreshDataSizeAsync();
         }
 
@@ -416,7 +344,7 @@ namespace PathwinderMgt.Views
             int failed = items.Count(i => !i.Passed);
             sb.AppendLine();
             sb.Append(Loc.T("L_Prog_DiagSummary", items.Count - failed, failed));
-            QuietMessageBox.Show(this, sb.ToString(), Loc.T("L_Prog_DiagnoseTitle"),
+            QuietMessageBox.Show(Window.GetWindow(this), sb.ToString(), Loc.T("L_Prog_DiagnoseTitle"),
                 MessageBoxButton.OK, failed == 0 ? MessageKind.Success : MessageKind.Warning);
         }
 
@@ -424,6 +352,7 @@ namespace PathwinderMgt.Views
         private void LoadEntry(ProgramEntry p)
         {
             _p = p;
+            EntryChanged?.Invoke(this, EventArgs.Empty);
 
             _loading = true;
             TxtName.Text = p.DisplayName;
@@ -811,6 +740,35 @@ namespace PathwinderMgt.Views
         private static string GetPureSubstring(ComboBox box)
         {
             return (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        }
+
+        /// <summary>
+        /// 注入排除下拉项的显示文本：Tag 存纯子串（写入配置），Content 由当前语言的说明拼接。
+        /// 语言切换后必须重建，否则选项里会残留另一种语言的含义说明。
+        /// </summary>
+        private void RefreshExcludeItemText()
+        {
+            ApplyExcludeItemText(CmbCpiwExclude);
+            ApplyExcludeItemText(CmbCauExclude);
+        }
+
+        private static void ApplyExcludeItemText(ComboBox box)
+        {
+            if (box == null) return;
+            foreach (object obj in box.Items)
+            {
+                if (obj is not ComboBoxItem item) continue;
+                string tag = item.Tag as string ?? "";
+                string meaning = tag switch
+                {
+                    "--type=compute-only-renderer" => Loc.T("L_Prog_ExcludeComputeOnly"),
+                    "--type=renderer" => Loc.T("L_Prog_ExcludeRenderer"),
+                    "--type=utility" => Loc.T("L_Prog_ExcludeUtility"),
+                    "--type=gpu-process" => "GPU",
+                    _ => ""
+                };
+                item.Content = string.IsNullOrEmpty(meaning) ? tag : $"{tag}   {meaning}";
+            }
         }
 
         private void ChkCpiwEnable_Changed(object sender, RoutedEventArgs e)
@@ -1695,7 +1653,7 @@ namespace PathwinderMgt.Views
         /// </summary>
         private async void BtnDelete_Click(object sender, RoutedEventArgs e)
         {
-            var choice = QuietMessageBox.ShowWithOption(this,
+            var choice = QuietMessageBox.ShowWithOption(Window.GetWindow(this),
                 Loc.T("L_Prog_DeleteConfirm"), Loc.T("L_Prog_DeleteTitle"),
                 Loc.T("L_Prog_DeleteDataOption"), MessageBoxButton.OKCancel, MessageKind.Warning,
                 MessageBoxResult.Cancel);
@@ -1716,7 +1674,7 @@ namespace PathwinderMgt.Views
                 };
                 // 记录已删除：勾选时继续清理沙箱数据；清理失败只提示，不回滚已删除的记录
                 if (choice.Checked) await DeleteSandboxDataAsync();
-                Close();
+                RequestReturn();
             }
             catch (PwException ex) { HandleError(ex); }
             catch (Exception ex) { HandleGeneric(ex); }
@@ -1773,12 +1731,12 @@ namespace PathwinderMgt.Views
 
             if (errors.Count == 0)
             {
-                QuietMessageBox.Show(this, Loc.T("L_Prog_DeleteDataDone"), Loc.T("L_Prog_DeleteTitle"),
+                QuietMessageBox.Show(Window.GetWindow(this), Loc.T("L_Prog_DeleteDataDone"), Loc.T("L_Prog_DeleteTitle"),
                     MessageBoxButton.OK, MessageKind.Success);
             }
             else
             {
-                QuietMessageBox.Show(this,
+                QuietMessageBox.Show(Window.GetWindow(this),
                     Loc.T("L_Prog_DeleteDataFailed", errors.Count, string.Join(Environment.NewLine, errors)),
                     Loc.T("L_Prog_DeleteTitle"), MessageBoxButton.OK, MessageKind.Warning);
             }
@@ -1789,7 +1747,7 @@ namespace PathwinderMgt.Views
             System.Text.Json.JsonSerializer.Deserialize<ProgramEntry>(
                 System.Text.Json.JsonSerializer.Serialize(p, JsonOpts.Default), JsonOpts.Default);
 
-        private void BtnClose_Click(object sender, RoutedEventArgs e) => Close();
+        private void BtnClose_Click(object sender, RoutedEventArgs e) => RequestReturn();
 
         /// <summary>拷贝当前记录为新记录（显示名/目标路径自动编号），详情页数据切换到新记录（拷贝功能文档第 5/6 节）。</summary>
         private void BtnCopy_Click(object sender, RoutedEventArgs e)

@@ -18,7 +18,9 @@ namespace PathwinderMgt.Services
         /// <summary>无序列表项。</summary>
         Bullet,
         /// <summary>有序列表项（<see cref="MarkdownBlock.Level"/> 为序号）。</summary>
-        Ordered
+        Ordered,
+        /// <summary>围栏代码块（``` 包裹，<see cref="MarkdownBlock.Text"/> 为原始多行内容）。</summary>
+        Code
     }
 
     /// <summary>解析后的单个 Markdown 块（不含内联样式，便于移植或自定义渲染）。</summary>
@@ -27,6 +29,8 @@ namespace PathwinderMgt.Services
         public MarkdownBlockKind Kind { get; set; }
         public int Level { get; set; }
         public string Text { get; set; } = string.Empty;
+        /// <summary>原始行的左缩进空格数，用于表现列表嵌套。</summary>
+        public int Indent { get; set; }
     }
 
     /// <summary>渲染配色与字号；移植时可整体替换。</summary>
@@ -76,6 +80,9 @@ namespace PathwinderMgt.Services
         private static readonly Regex OrderedRx =
             new Regex(@"^\s*(\d{1,3})[.)]\s+(.*)$", RegexOptions.Compiled);
 
+        /// <summary>每级（2 空格）缩进折算的像素宽度。</summary>
+        private const int IndentUnit = 7;
+
         /// <summary>把 Markdown 文本解析为块列表（纯文本处理，不涉及 UI）。</summary>
         public static IReadOnlyList<MarkdownBlock> Parse(string markdown)
         {
@@ -83,9 +90,45 @@ namespace PathwinderMgt.Services
             if (string.IsNullOrEmpty(markdown)) return blocks;
 
             MarkdownBlock current = null;
+            var code = new StringBuilder();
+            bool inCode = false;
+            int codeIndent = 0;
+
             foreach (string raw in markdown.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
             {
                 string line = raw.TrimEnd();
+                string trimmed = line.TrimStart();
+                int indent = line.Length - trimmed.Length;
+
+                // 围栏代码块：``` 开始 / 结束，内部内容原样保留（不解析、不合并）
+                if (trimmed.StartsWith("```"))
+                {
+                    if (!inCode)
+                    {
+                        inCode = true;
+                        code.Clear();
+                        codeIndent = indent;
+                    }
+                    else
+                    {
+                        inCode = false;
+                        blocks.Add(new MarkdownBlock
+                        {
+                            Kind = MarkdownBlockKind.Code,
+                            Indent = codeIndent,
+                            Text = Dedent(code.ToString().TrimEnd('\r', '\n'))
+                        });
+                    }
+                    current = null;
+                    continue;
+                }
+
+                if (inCode)
+                {
+                    code.AppendLine(raw);
+                    continue;
+                }
+
                 if (line.Trim().Length == 0)
                 {
                     current = null;
@@ -111,6 +154,7 @@ namespace PathwinderMgt.Services
                     current = new MarkdownBlock
                     {
                         Kind = MarkdownBlockKind.Bullet,
+                        Indent = indent,
                         Text = bullet.Groups[1].Value.Trim()
                     };
                     blocks.Add(current);
@@ -124,6 +168,7 @@ namespace PathwinderMgt.Services
                     {
                         Kind = MarkdownBlockKind.Ordered,
                         Level = int.Parse(ordered.Groups[1].Value),
+                        Indent = indent,
                         Text = ordered.Groups[2].Value.Trim()
                     };
                     blocks.Add(current);
@@ -133,7 +178,12 @@ namespace PathwinderMgt.Services
                 // 其余行：空行后的第一行开启新段落；缩进续行/同段续行追加到当前块
                 if (current == null)
                 {
-                    current = new MarkdownBlock { Kind = MarkdownBlockKind.Paragraph, Text = line.Trim() };
+                    current = new MarkdownBlock
+                    {
+                        Kind = MarkdownBlockKind.Paragraph,
+                        Indent = indent,
+                        Text = line.Trim()
+                    };
                     blocks.Add(current);
                 }
                 else
@@ -143,6 +193,28 @@ namespace PathwinderMgt.Services
             }
 
             return blocks;
+        }
+
+        /// <summary>去掉代码块各行共同的最小左缩进（围栏通常随列表一起缩进）。</summary>
+        private static string Dedent(string text)
+        {
+            var lines = text.Replace("\r\n", "\n").Split('\n');
+            int min = int.MaxValue;
+            foreach (var line in lines)
+            {
+                if (line.Trim().Length == 0) continue;
+                int spaces = line.Length - line.TrimStart().Length;
+                if (spaces < min) min = spaces;
+            }
+            if (min <= 0 || min == int.MaxValue) return text;
+
+            var sb = new StringBuilder();
+            foreach (var line in lines)
+            {
+                // 逐行真正剥掉公共缩进（之前只算了 min 却没 Substring，缩进原样留在代码里）
+                sb.Append(line.Length >= min ? line.Substring(min) : line.TrimStart()).Append('\n');
+            }
+            return sb.ToString().TrimEnd('\r', '\n');
         }
 
         /// <summary>把 Markdown 文本渲染为 FlowDocument（可直接赋给 FlowDocumentScrollViewer / RichTextBox）。</summary>
@@ -187,20 +259,36 @@ namespace PathwinderMgt.Services
                     break;
 
                 case MarkdownBlockKind.Bullet:
-                    paragraph.Margin = new Thickness(14, 2, 0, 2);
+                    paragraph.Margin = new Thickness(14 + block.Indent * IndentUnit, 2, 0, 2);
                     paragraph.TextIndent = -12;
                     paragraph.Inlines.Add(new Run("•  "));
                     AppendInline(paragraph, block.Text, theme);
                     break;
 
                 case MarkdownBlockKind.Ordered:
-                    paragraph.Margin = new Thickness(14, 2, 0, 2);
+                    paragraph.Margin = new Thickness(14 + block.Indent * IndentUnit, 2, 0, 2);
                     paragraph.TextIndent = -12;
                     paragraph.Inlines.Add(new Run(block.Level + ".  "));
                     AppendInline(paragraph, block.Text, theme);
                     break;
 
+                case MarkdownBlockKind.Code:
+                    // 代码块的围栏通常随列表缩进好几个空格，这里只按「有缩进」折算一级，避免整块被推得过远
+                    paragraph.Margin = new Thickness(14 + (block.Indent > 0 ? IndentUnit * 2 : 0), 6, 0, 6);
+                    paragraph.Padding = new Thickness(9, 6, 9, 6);
+                    paragraph.Background = Brush(theme.CodeBackground);
+                    paragraph.Inlines.Add(new Run(block.Text)
+                    {
+                        FontFamily = new FontFamily(theme.CodeFontFamily),
+                        FontSize = theme.FontSize,
+                        Foreground = Brush(theme.CodeColor)
+                    });
+                    break;
+
                 default:
+                    // 缩进段落（列表下方的续行）按一级缩进右移，与所属列表项正文对齐
+                    if (block.Indent > 0)
+                        paragraph.Margin = new Thickness(Math.Min(block.Indent, 2) * IndentUnit, 4, 0, 4);
                     AppendInline(paragraph, block.Text, theme);
                     break;
             }
@@ -277,7 +365,8 @@ namespace PathwinderMgt.Services
             }
         }
 
-        private static Brush Brush(string color)
+        /// <summary>把主题里的颜色字符串转成画刷；非法颜色回退黑色。</summary>
+        public static Brush Brush(string color)
         {
             try { return new SolidColorBrush((Color)ColorConverter.ConvertFromString(color)); }
             catch { return System.Windows.Media.Brushes.Black; }

@@ -322,6 +322,7 @@ namespace PathwinderMgt.Views
                 SetHint(TxtTargetError, null);
                 SetHint(TxtBlocked, null);
                 BtnSave.IsEnabled = true;
+                UpdateClearOriginButton();
                 return;
             }
 
@@ -332,6 +333,7 @@ namespace PathwinderMgt.Views
                 targetError = ValidateTargetSuffix(TxtTarget.Text);
             SetHint(TxtNameError, errors.Name);
             SetHint(TxtOriginError, errors.Origin);
+            SetHint(TxtOriginWarn, errors.OriginWarning);
             SetHint(TxtTargetError, targetError);
             // 能识别出"应该填的子目录"时，提供一键规范化按钮（旧规则存的是完整路径时最常见）
             bool canFix = targetError != null && ChkExclude.IsChecked != true &&
@@ -340,6 +342,162 @@ namespace PathwinderMgt.Views
             bool hasError = errors.HasError || targetError != null;
             SetHint(TxtBlocked, hasError ? Loc.T("L_Rules_SaveBlocked") : null);
             BtnSave.IsEnabled = !hasError;
+            UpdateClearOriginButton();
+        }
+
+        /// <summary>全部规则（当前编辑项用草稿替换），用于「清空源目录」的结构守卫。</summary>
+        /// <summary>全部规则（当前编辑项用传入的草稿实例替换），用于「删除源目录」的结构守卫。</summary>
+        private List<Rule> AllRules(Rule current)
+        {
+            var list = Rows.Select(v => v.Source).Where(r => r != null).ToList();
+            int index = _current == null ? -1 : Rows.IndexOf(_current);
+            if (index >= 0) list[index] = current;
+            else list.Add(current);
+            return list;
+        }
+
+        /// <summary>
+        /// 刷新「删除源目录」图标按钮：源目录存在且非排除规则时显示。
+        /// 按钮保持可点——被守卫拒绝时由点击提示具体原因，避免出现「灰着又不知道为什么」的死按钮。
+        /// </summary>
+        private void UpdateClearOriginButton()
+        {
+            if (BtnClearOrigin == null) return;
+            var draft = BuildDraft();
+            string origin = draft.OriginDirectory?.Trim().TrimEnd('\\');
+            bool visible = !string.IsNullOrEmpty(origin) && !draft.Exclude && Directory.Exists(origin);
+            BtnClearOrigin.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (!visible) return;
+
+            string reason = OriginCleaner.BlockReason(draft, AllRules(draft));
+            BtnClearOrigin.ToolTip = reason ?? Loc.T("L_Rules_ClearOriginTip");
+        }
+
+        /// <summary>确认框正文：路径、文件数、体积，以及只存在于源目录（目标目录没有）的条目清单。</summary>
+        private static string BuildDeleteConfirmText(SourceSnapshot snapshot, string origin, string targetDirectory)
+        {
+            string count = snapshot.Truncated ? snapshot.FileCount + "+" : snapshot.FileCount.ToString();
+            string text = Loc.T("L_Rules_ClearOriginConfirm", origin, count, FormatBytes(snapshot.Bytes));
+
+            var extra = OriginCleaner.MissingInTarget(snapshot, targetDirectory);
+            if (extra.Count == 0) return text;
+
+            const int maxShown = 10;
+            string detail = string.Join("\n", extra.Take(maxShown));
+            if (extra.Count > maxShown) detail += "\n…";
+            return text + "\n\n" + Loc.T("L_Rules_ClearOriginExtra", extra.Count, detail);
+        }
+
+        /// <summary>
+        /// 删除源目录：先过结构守卫，再弹确认框（框内完成后台统计），确认后把文件夹整体移入回收站。
+        /// 删除后规则按「源目录不存在」正常工作（引擎支持该状态，访问仍重定向到目标目录）。
+        /// </summary>
+        private void BtnClearOrigin_Click(object sender, RoutedEventArgs e)
+        {
+            var draft = BuildDraft();
+            string origin = draft.OriginDirectory?.Trim().TrimEnd('\\');
+            if (string.IsNullOrEmpty(origin)) return;
+
+            string blocked = OriginCleaner.BlockReason(draft, AllRules(draft));
+            if (blocked != null)
+            {
+                Log.Warn($"拒绝删除源目录 {origin}：{blocked}");
+                QuietMessageBox.Show(blocked, Loc.T("L_Rules_ClearOrigin"),
+                    MessageBoxButton.OK, MessageKind.Warning);
+                return;
+            }
+
+            // 先弹确认框，把统计放进框内完成：避免「遮罩说正在移入回收站 → 紧接着又问要不要删」的顺序矛盾。
+            // 统计期间只禁用主按钮，「否」始终可用；关闭对话框即取消统计（大目录不必等它跑完）；
+            // 统计再快也会把「准备中」保持满 0.5 秒，结果不会一闪而过。
+            var dialog = new MessageDialog(Loc.T("L_Rules_ClearOrigin"), Loc.T("L_Rules_ClearOriginMeasuring"),
+                MessageBoxButton.YesNo, MessageKind.Danger, MessageBoxResult.No);
+            // 指定 Owner 后 CenterOwner 才生效：否则弹窗按屏幕居中，和程序窗口错位
+            dialog.Owner = Window.GetWindow(this);
+            dialog.SetPrimaryEnabled(false);
+
+            SourceSnapshot snapshot = null;
+            _ = dialog.FillMessageAsync(async token =>
+            {
+                snapshot = await Task.Run(() => OriginCleaner.Measure(origin, token), token);
+                return BuildDeleteConfirmText(snapshot, origin, draft.TargetDirectory);
+            }, ex =>
+            {
+                Log.Error($"统计源目录大小失败：{origin}：{ex.Message}");
+                return Loc.T("L_Err_Unknown") + "：" + ex.Message;
+            });
+
+            // 点「是」时不关弹窗，而是就地转成执行中的提示（同尺寸、同为居中，不再另起遮罩）；
+            // 执行期间连「否」和右上角关闭都不可用，避免半途中断留下不一致的状态。
+            DeleteResult deleteResult = null;
+            Exception deleteError = null;
+            bool deleting = false;
+            bool closeWhenDone = false;
+            dialog.Closing += (_, args) =>
+            {
+                if (closeWhenDone) return;   // 执行完成，由下方代码负责关闭
+                if (deleting) { args.Cancel = true; return; }
+                if (dialog.Result != MessageBoxResult.Yes || snapshot == null) return;
+
+                args.Cancel = true;
+                deleting = true;
+                dialog.SetMessage(Loc.T("L_Rules_ClearOriginBusy"));
+                dialog.SetActionsEnabled(false);
+                _ = DeleteInDialogAsync();
+            };
+
+            async Task DeleteInDialogAsync()
+            {
+                try
+                {
+                    deleteResult = await Task.Run(() => OriginCleaner.DeleteOrigin(origin));
+                }
+                catch (Exception ex)
+                {
+                    deleteError = ex;
+                }
+                closeWhenDone = true;
+                dialog.Close();
+            }
+
+            dialog.ShowDialog();
+            if (deleteError != null)
+            {
+                Log.Error($"删除源目录失败：{origin}：{deleteError.Message}");
+                QuietMessageBox.Show(Loc.T("L_Err_Unknown") + "：" + deleteError.Message,
+                    Loc.T("L_Rules_ClearOrigin"), MessageBoxButton.OK, MessageKind.Error);
+                return;
+            }
+            if (deleteResult == null) return; // 未确认删除
+            string size = FormatBytes(snapshot?.Bytes ?? 0);
+
+            DeleteResult result = deleteResult;
+            Log.Info($"删除源目录（回收站）：{origin} → 已移入回收站={result.Recycled}，错误={result.Error ?? "无"}");
+            if (result.Recycled)
+            {
+                QuietMessageBox.Show(Loc.T("L_Rules_ClearOriginDone", size),
+                    Loc.T("L_Rules_ClearOrigin"), MessageBoxButton.OK, MessageKind.Success);
+            }
+            else
+            {
+                QuietMessageBox.Show(result.Error ?? Loc.T("L_Err_Unknown"),
+                    Loc.T("L_Rules_ClearOrigin"), MessageBoxButton.OK, MessageKind.Error);
+            }
+            ValidateEdit();
+        }
+
+        /// <summary>体积文案：按 KB/MB/GB 自适应，保留两位小数。</summary>
+        private static string FormatBytes(long bytes)
+        {
+            string[] units = { "B", "KB", "MB", "GB", "TB" };
+            double value = bytes;
+            int unit = 0;
+            while (value >= 1024 && unit < units.Length - 1)
+            {
+                value /= 1024;
+                unit++;
+            }
+            return unit == 0 ? bytes + " B" : value.ToString("0.##") + " " + units[unit];
         }
 
         /// <summary>
