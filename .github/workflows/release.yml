@@ -37,9 +37,17 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Install Inno Setup
+      # 与本地保持一致用 Inno Setup 7（自带 Languages\ChineseSimplified.isl，6.x 不含该文件）
+      - name: Install Inno Setup 7
         shell: pwsh
-        run: choco install innosetup --no-progress -y
+        run: |
+          $url = 'https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-7.1.1-x64.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait
+          $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
+          Write-Host "ISCC: $iscc"
 
       # 打包脚本里 zip 名带 yyyyMMdd 日期后缀，统一按北京时间生成，和本地打包保持一致
       - name: Use China Standard Time
