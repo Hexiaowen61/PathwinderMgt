@@ -47,6 +47,10 @@ jobs:
           Start-Process -FilePath $installer -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait
           $iscc = 'C:\Program Files\Inno Setup 7\ISCC.exe'
           if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc" }
+          # windows-2022 运行镜像预装了 Inno Setup 6 并把它放进 PATH；
+          # dotnet_publish.ps1 的探测顺序是 ISCC_PATH -> PATH -> 注册表 -> 常见目录，
+          # 不显式指定 ISCC_PATH 就会命中镜像自带的 Inno Setup 6（缺中文语言文件）。
+          "ISCC_PATH=$iscc" >> $env:GITHUB_ENV
           Write-Host "ISCC: $iscc"
 
       # 打包脚本里 zip 名带 yyyyMMdd 日期后缀，统一按北京时间生成，和本地打包保持一致
